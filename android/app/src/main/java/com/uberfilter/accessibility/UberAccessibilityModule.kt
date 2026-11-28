@@ -1,5 +1,6 @@
 package com.uberfilter.accessibility
 
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import com.facebook.react.bridge.Arguments
@@ -17,6 +18,11 @@ class UberAccessibilityModule(
   companion object {
     const val MODULE_NAME = "UberAccessibilityModule"
     const val EVENT_SCREEN_SNAPSHOT = "onScreenSnapshot"
+    private const val PREFS_NAME = "uberfilter_prefs"
+  }
+
+  private val prefs by lazy {
+    reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
   }
 
   override fun getName(): String = MODULE_NAME
@@ -54,6 +60,23 @@ class UberAccessibilityModule(
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     reactContext.startActivity(intent)
+  }
+
+  @ReactMethod
+  fun getStorageItem(key: String, promise: Promise) {
+    promise.resolve(prefs.getString(key, null))
+  }
+
+  @ReactMethod
+  fun setStorageItem(key: String, value: String, promise: Promise) {
+    prefs.edit().putString(key, value).apply()
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun removeStorageItem(key: String, promise: Promise) {
+    prefs.edit().remove(key).apply()
+    promise.resolve(true)
   }
 
   @ReactMethod

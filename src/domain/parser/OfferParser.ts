@@ -31,6 +31,8 @@ const UI_NOISE_EXACT = new Set([
   'uber xl',
   'uber planet',
   'uber moto',
+  'uber priority',
+  'priority',
   'aceptar',
   'me interesa',
   'rechazar',

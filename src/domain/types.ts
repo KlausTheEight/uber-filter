@@ -3,6 +3,7 @@ export type WorkZoneMode = 'BOTH_INSIDE' | 'DESTINATION_ONLY';
 export interface AppSettings {
   // General
   serviceEnabled: boolean;
+  overlayEnabled: boolean;
 
   // CU-01: Zona de Trabajo
   workZoneEnabled: boolean;

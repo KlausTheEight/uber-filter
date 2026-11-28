@@ -15,6 +15,7 @@ class UberAccessibilityService : AccessibilityService() {
     private const val MIN_CONTENT_INTERVAL_MS = 200L
     private const val MAX_TREE_DEPTH = 30
     private const val MAX_TEXT_NODES = 120
+    private const val MAX_CLICKABLE_LOG = 12
 
     private val ALLOWED_PACKAGES = setOf(
       "com.ubercab.driver",
@@ -71,10 +72,16 @@ class UberAccessibilityService : AccessibilityService() {
       lastExtractElapsedMs = nowElapsed
 
       val textNodes = ArrayList<String>(48)
+      val clickableDebug = ArrayList<String>(MAX_CLICKABLE_LOG)
       var rejectBounds: CapturedBounds? = null
 
       for (root in roots) {
-        traverseTree(root, depth = 0, outTexts = textNodes) { candidateBounds ->
+        traverseTree(
+          node = root,
+          depth = 0,
+          outTexts = textNodes,
+          clickableDebug = clickableDebug,
+        ) { candidateBounds ->
           if (rejectBounds == null) {
             rejectBounds = candidateBounds
           }
@@ -100,6 +107,14 @@ class UberAccessibilityService : AccessibilityService() {
         TAG,
         "Captura [$targetPkg] (win=${roots.size}, nodos=${textNodes.size}) rejectBounds=$rejectBounds -> $textNodes",
       )
+
+      // Diagnóstico puntual para detectar viewId/bounds del botón X cuando aparece una tarjeta de oferta
+      val isOfferCard =
+        targetPkg == "com.ubercab.driver" &&
+          textNodes.any { it.equals("Aceptar", ignoreCase = true) || it.equals("Me interesa", ignoreCase = true) }
+      if (isOfferCard && clickableDebug.isNotEmpty()) {
+        Log.d(TAG, "Clickables oferta Uber: ${clickableDebug.joinToString(" | ")}")
+      }
     } catch (e: Exception) {
       Log.w(TAG, "Evento descartado de forma segura: ${e.message}")
     }
@@ -168,6 +183,7 @@ class UberAccessibilityService : AccessibilityService() {
     node: AccessibilityNodeInfo?,
     depth: Int,
     outTexts: MutableList<String>,
+    clickableDebug: MutableList<String>,
     onRejectCandidate: (CapturedBounds) -> Unit,
   ) {
     if (node == null || depth > MAX_TREE_DEPTH || outTexts.size >= MAX_TEXT_NODES) {
@@ -189,19 +205,24 @@ class UberAccessibilityService : AccessibilityService() {
         }
     }
 
-    val lowerText = text?.lowercase()
-    val lowerDesc = contentDesc?.lowercase()
-    val isRejectControl =
-      node.isClickable &&
-        (
-          (lowerText != null && lowerText in REJECT_KEYWORDS) ||
-            (lowerDesc != null && REJECT_KEYWORDS.any { kw -> lowerDesc.contains(kw) })
-        )
-
-    if (isRejectControl) {
+    if (node.isClickable) {
       val rect = Rect()
       node.getBoundsInScreen(rect)
-      if (!rect.isEmpty) {
+      if (!rect.isEmpty && clickableDebug.size < MAX_CLICKABLE_LOG) {
+        val id = node.viewIdResourceName?.substringAfterLast("/") ?: "-"
+        val cls = node.className?.toString()?.substringAfterLast(".") ?: "-"
+        clickableDebug.add(
+          "id=$id cls=$cls txt='${text ?: ""}' desc='${contentDesc ?: ""}' rect=(${rect.left},${rect.top},${rect.right},${rect.bottom})",
+        )
+      }
+
+      val lowerText = text?.lowercase()
+      val lowerDesc = contentDesc?.lowercase()
+      val isRejectControl =
+        (lowerText != null && lowerText in REJECT_KEYWORDS) ||
+          (lowerDesc != null && REJECT_KEYWORDS.any { kw -> lowerDesc.contains(kw) })
+
+      if (isRejectControl && !rect.isEmpty) {
         onRejectCandidate(CapturedBounds(rect.left, rect.top, rect.right, rect.bottom))
       }
     }
@@ -213,7 +234,7 @@ class UberAccessibilityService : AccessibilityService() {
       } catch (_: Exception) {
         null
       } ?: continue
-      traverseTree(child, depth + 1, outTexts, onRejectCandidate)
+      traverseTree(child, depth + 1, outTexts, clickableDebug, onRejectCandidate)
     }
   }
 

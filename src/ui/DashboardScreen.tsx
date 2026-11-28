@@ -9,12 +9,18 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import {InMemoryStorage, SettingsStore} from '../data/settingsStore';
+import {
+  HydratableStorage,
+  InMemoryStorage,
+  SETTINGS_STORAGE_KEY,
+  SettingsStore,
+} from '../data/settingsStore';
 import {buildOverlayPayload, isOfferCandidate} from '../domain/OverlayMapper';
 import {parseOfferFromTextNodes} from '../domain/parser/OfferParser';
 import {evaluateOffer} from '../domain/RulesEngine';
 import {AppSettings, TrafficLight} from '../domain/types';
 import {
+  createNativeStorageDriver,
   getLastScreenSnapshot,
   hideNativeOverlay,
   isAccessibilityServiceEnabled,
@@ -46,13 +52,23 @@ function buildEvaluationDate(forceNight: boolean): Date {
 }
 
 export function DashboardScreen(): React.JSX.Element {
-  const storeRef = useRef(new SettingsStore(new InMemoryStorage()));
+  const storageRef = useRef<HydratableStorage | InMemoryStorage | null>(null);
+  const storeRef = useRef<SettingsStore | null>(null);
+
+  if (!storeRef.current) {
+    const nativeDriver = createNativeStorageDriver();
+    const storage = nativeDriver
+      ? new HydratableStorage(nativeDriver)
+      : new InMemoryStorage();
+    storageRef.current = storage;
+    storeRef.current = new SettingsStore(storage);
+  }
+
   const [settings, setSettings] = useState<AppSettings>(() =>
-    storeRef.current.getAll(),
+    storeRef.current!.getAll(),
   );
   const [source, setSource] = useState<DashboardSource>('LIVE');
   const [serviceConnected, setServiceConnected] = useState<boolean>(false);
-  const [overlayAutoEnabled, setOverlayAutoEnabled] = useState<boolean>(true);
   const [liveSnapshot, setLiveSnapshot] = useState<NativeScreenSnapshot | null>(
     null,
   );
@@ -65,8 +81,28 @@ export function DashboardScreen(): React.JSX.Element {
   settingsRef.current = settings;
   const simulateNightRef = useRef(simulateNight);
   simulateNightRef.current = simulateNight;
-  const overlayAutoRef = useRef(overlayAutoEnabled);
-  overlayAutoRef.current = overlayAutoEnabled;
+
+  // Hidrata configuración persistida en SharedPreferences al iniciar la app
+  useEffect(() => {
+    const storage = storageRef.current;
+    if (!(storage instanceof HydratableStorage)) {
+      return;
+    }
+
+    let active = true;
+    storage
+      .hydrate([SETTINGS_STORAGE_KEY])
+      .then(() => {
+        if (active && storeRef.current) {
+          setSettings(storeRef.current.getAll());
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const syncNativeState = useCallback(async () => {
     if (!isNativeBridgeAvailable()) {
@@ -106,7 +142,7 @@ export function DashboardScreen(): React.JSX.Element {
       });
 
       if (!isOfferCandidate(parsed)) {
-        if (overlayAutoRef.current) {
+        if (currentSettings.overlayEnabled) {
           hideNativeOverlay();
         }
         return;
@@ -114,7 +150,7 @@ export function DashboardScreen(): React.JSX.Element {
 
       setLiveSnapshot(snapshot);
 
-      if (overlayAutoRef.current) {
+      if (currentSettings.overlayEnabled) {
         const evaluated = evaluateOffer(parsed, currentSettings, {
           now: evalDate,
         });
@@ -135,8 +171,15 @@ export function DashboardScreen(): React.JSX.Element {
   }, [syncNativeState]);
 
   const updateSettings = (partial: Partial<AppSettings>): void => {
-    const next = storeRef.current.update(partial);
+    const next = storeRef.current!.update(partial);
     setSettings(next);
+  };
+
+  const handleResetSettings = (): void => {
+    const defaults = storeRef.current!.reset();
+    setSettings(defaults);
+    setSimulateNight(false);
+    hideNativeOverlay();
   };
 
   const selectedPreset =
@@ -328,8 +371,8 @@ export function DashboardScreen(): React.JSX.Element {
           </>
         )}
 
-        {/* Controles rápidos de reglas */}
-        <Text style={styles.sectionTitle}>Ajustes rápidos en vivo</Text>
+        {/* Controles rápidos de reglas (guardados automáticamente en disco) */}
+        <Text style={styles.sectionTitle}>Ajustes guardados en dispositivo</Text>
         <View style={styles.panel}>
           <View style={styles.row}>
             <View style={styles.rowTextWrap}>
@@ -339,9 +382,9 @@ export function DashboardScreen(): React.JSX.Element {
               </Text>
             </View>
             <Switch
-              value={overlayAutoEnabled}
+              value={settings.overlayEnabled}
               onValueChange={val => {
-                setOverlayAutoEnabled(val);
+                updateSettings({overlayEnabled: val});
                 if (!val) {
                   hideNativeOverlay();
                 }
@@ -399,7 +442,7 @@ export function DashboardScreen(): React.JSX.Element {
               </Text>
               <Text style={styles.rowHint}>
                 Bloquea efectivo de {settings.cashRejectStartTime} a{' '}
-                {settings.cashRejectEndTime}
+                {settings.cashRejectEndTime} (solo prueba)
               </Text>
             </View>
             <Switch value={simulateNight} onValueChange={setSimulateNight} />
@@ -462,6 +505,14 @@ export function DashboardScreen(): React.JSX.Element {
               onValueChange={val => updateSettings({autoRejectEnabled: val})}
             />
           </View>
+
+          <View style={styles.divider} />
+
+          <TouchableOpacity
+            style={styles.resetBtn}
+            onPress={handleResetSettings}>
+            <Text style={styles.resetBtnText}>Restaurar valores por defecto</Text>
+          </TouchableOpacity>
         </View>
 
         {/* Inspector de lectura */}
@@ -729,6 +780,19 @@ const styles = StyleSheet.create({
     fontSize: 15,
     minWidth: 48,
     textAlign: 'center',
+  },
+  resetBtn: {
+    marginTop: 4,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#475569',
+    alignItems: 'center',
+  },
+  resetBtnText: {
+    color: '#CBD5E1',
+    fontSize: 12,
+    fontWeight: '700',
   },
   debugBox: {
     backgroundColor: '#111827',

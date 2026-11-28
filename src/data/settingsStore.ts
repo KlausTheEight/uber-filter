@@ -4,6 +4,7 @@ export const SETTINGS_STORAGE_KEY = 'uberfilter.settings.v1';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   serviceEnabled: false,
+  overlayEnabled: true,
 
   workZoneEnabled: true,
   workZoneMode: 'BOTH_INSIDE',
@@ -38,6 +39,12 @@ export interface KeyValueStorage {
   delete(key: string): void;
 }
 
+export interface AsyncKeyValueDriver {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
+}
+
 export class InMemoryStorage implements KeyValueStorage {
   private readonly store = new Map<string, string>();
 
@@ -51,6 +58,41 @@ export class InMemoryStorage implements KeyValueStorage {
 
   delete(key: string): void {
     this.store.delete(key);
+  }
+}
+
+/**
+ * Caché síncrona en memoria respaldada por un almacenamiento asíncrono nativo (SharedPreferences).
+ * Permite hidratar en el arranque y persistir cada cambio en segundo plano sin bloquear la UI.
+ */
+export class HydratableStorage implements KeyValueStorage {
+  private readonly cache = new Map<string, string>();
+
+  constructor(private readonly driver: AsyncKeyValueDriver) {}
+
+  async hydrate(keys: string[]): Promise<void> {
+    await Promise.all(
+      keys.map(async key => {
+        const value = await this.driver.getItem(key);
+        if (value !== null) {
+          this.cache.set(key, value);
+        }
+      }),
+    );
+  }
+
+  getString(key: string): string | undefined {
+    return this.cache.get(key);
+  }
+
+  set(key: string, value: string): void {
+    this.cache.set(key, value);
+    void this.driver.setItem(key, value).catch(() => {});
+  }
+
+  delete(key: string): void {
+    this.cache.delete(key);
+    void this.driver.removeItem(key).catch(() => {});
   }
 }
 

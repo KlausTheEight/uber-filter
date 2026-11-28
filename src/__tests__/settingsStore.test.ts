@@ -1,9 +1,30 @@
 import {
+  AsyncKeyValueDriver,
   DEFAULT_SETTINGS,
+  HydratableStorage,
   InMemoryStorage,
   SETTINGS_STORAGE_KEY,
   SettingsStore,
 } from '../data/settingsStore';
+
+function createFakeAsyncDriver(initial: Record<string, string> = {}): {
+  driver: AsyncKeyValueDriver;
+  backing: Map<string, string>;
+} {
+  const backing = new Map<string, string>(Object.entries(initial));
+  return {
+    backing,
+    driver: {
+      getItem: async key => backing.get(key) ?? null,
+      setItem: async (key, value) => {
+        backing.set(key, value);
+      },
+      removeItem: async key => {
+        backing.delete(key);
+      },
+    },
+  };
+}
 
 describe('SettingsStore', () => {
   it('retorna valores por defecto seguros cuando no hay nada guardado', () => {
@@ -12,6 +33,7 @@ describe('SettingsStore', () => {
 
     expect(settings).toEqual(DEFAULT_SETTINGS);
     expect(settings.minRateClpPerKm).toBe(500);
+    expect(settings.overlayEnabled).toBe(true);
     expect(settings.autoRejectEnabled).toBe(false);
     expect(settings.dryRunMode).toBe(true);
   });
@@ -44,5 +66,32 @@ describe('SettingsStore', () => {
 
     expect(resetSettings).toEqual(DEFAULT_SETTINGS);
     expect(store.getAll().minRateClpPerKm).toBe(500);
+  });
+});
+
+describe('HydratableStorage (SharedPreferences write-through)', () => {
+  it('hidrata datos previamente guardados al arrancar y persiste actualizaciones', async () => {
+    const {driver, backing} = createFakeAsyncDriver({
+      [SETTINGS_STORAGE_KEY]: JSON.stringify({
+        minRateClpPerKm: 700,
+        workZoneMode: 'DESTINATION_ONLY',
+      }),
+    });
+
+    const storage = new HydratableStorage(driver);
+    await storage.hydrate([SETTINGS_STORAGE_KEY]);
+
+    const store = new SettingsStore(storage);
+    expect(store.getAll().minRateClpPerKm).toBe(700);
+    expect(store.getAll().workZoneMode).toBe('DESTINATION_ONLY');
+    expect(store.getAll().overlayEnabled).toBe(true);
+
+    store.update({minRateClpPerKm: 850, overlayEnabled: false});
+    const persisted = JSON.parse(backing.get(SETTINGS_STORAGE_KEY) ?? '{}');
+    expect(persisted.minRateClpPerKm).toBe(850);
+    expect(persisted.overlayEnabled).toBe(false);
+
+    store.reset();
+    expect(backing.has(SETTINGS_STORAGE_KEY)).toBe(false);
   });
 });

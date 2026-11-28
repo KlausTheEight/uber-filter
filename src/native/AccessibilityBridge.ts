@@ -1,4 +1,5 @@
 import {NativeEventEmitter, NativeModules} from 'react-native';
+import {AsyncKeyValueDriver} from '../data/settingsStore';
 import {OverlayDisplayPayload} from '../domain/OverlayMapper';
 import {ScreenBounds} from '../domain/types';
 
@@ -13,6 +14,9 @@ interface UberAccessibilityNativeModule {
   isServiceEnabled(): Promise<boolean>;
   getLastSnapshot(): Promise<NativeScreenSnapshot | null>;
   openAccessibilitySettings(): void;
+  getStorageItem(key: string): Promise<string | null>;
+  setStorageItem(key: string, value: string): Promise<boolean>;
+  removeStorageItem(key: string): Promise<boolean>;
   showOverlay(
     light: string,
     badge: string,
@@ -34,6 +38,21 @@ const EVENT_SCREEN_SNAPSHOT = 'onScreenSnapshot';
 
 export function isNativeBridgeAvailable(): boolean {
   return nativeModule != null;
+}
+
+export function createNativeStorageDriver(): AsyncKeyValueDriver | null {
+  if (!nativeModule) {
+    return null;
+  }
+  return {
+    getItem: key => nativeModule.getStorageItem(key),
+    setItem: async (key, value) => {
+      await nativeModule.setStorageItem(key, value);
+    },
+    removeItem: async key => {
+      await nativeModule.removeStorageItem(key);
+    },
+  };
 }
 
 export async function isAccessibilityServiceEnabled(): Promise<boolean> {
