@@ -6,6 +6,7 @@ const ABBREVIATIONS: Array<[RegExp, string]> = [
   [/\bsto\.?\b/g, 'santo'],
   [/\bgral\.?\b/g, 'general'],
   [/\bpdte\.?\b/g, 'presidente'],
+  [/\bcnel\.?\b/g, 'coronel'],
 ];
 
 /**

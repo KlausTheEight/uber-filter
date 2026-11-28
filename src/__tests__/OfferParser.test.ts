@@ -172,4 +172,81 @@ describe('OfferParser', () => {
       'Av. Manuel Antonio Matta 540, Quilicura',
     );
   });
+
+  it('parsea tarjeta real UberX Exclusivo (CLP2,005, CLP501/km est., efectivo)', () => {
+    const offer = parseOfferFromTextNodes(
+      [
+        'UberX',
+        'Exclusivo',
+        'CLP2,005',
+        'CLP501/km est.',
+        'Pago en efectivo',
+        '★ 4.94',
+        'Juan Carlos',
+        '8 min (2.0 km)',
+        "Av. Bernardo O'Higgins, Quilicura",
+        '8 min (2.0 km)',
+        'Syrah 080, Quilicura',
+        'Aceptar',
+      ],
+      {includePickupDistance: true},
+    );
+
+    expect(offer.priceClp).toBe(2005);
+    expect(offer.pickupKm).toBe(2);
+    expect(offer.tripKm).toBe(2);
+    expect(offer.totalKm).toBe(4);
+    expect(offer.isCash).toBe(true);
+    expect(offer.originText).toBe("Av. Bernardo O'Higgins, Quilicura");
+    expect(offer.destinationText).toBe('Syrah 080, Quilicura');
+  });
+
+  it('parsea tarjeta real Radar de solicitud de viaje (CLP7,976, tarjeta, Estación Central)', () => {
+    const offer = parseOfferFromTextNodes(
+      [
+        'Radar de solicitud de viaje',
+        '2',
+        'UberX',
+        'CLP7,976',
+        'CLP364/km est.',
+        'Pago con tarjeta',
+        '★ 4.73',
+        'Guest',
+        '12 min (5.2 km)',
+        'Caupolicán, Quilicura',
+        '23 min (16.7 km)',
+        'Cnel. Souper 4171, Estación Central',
+        'Me interesa',
+      ],
+      {includePickupDistance: true},
+    );
+
+    expect(offer.priceClp).toBe(7976);
+    expect(offer.pickupKm).toBe(5.2);
+    expect(offer.tripKm).toBe(16.7);
+    expect(offer.totalKm).toBe(21.9);
+    expect(offer.isCash).toBe(false);
+    expect(offer.originText).toBe('Caupolicán, Quilicura');
+    expect(offer.destinationText).toBe('Cnel. Souper 4171, Estación Central');
+  });
+
+  it('ignora pines de tarifa dinámica (+CLP) y promos del mapa libre de Uber', () => {
+    const offer = parseOfferFromTextNodes(
+      [
+        'No es posible desconectarse',
+        'Sugerencia para ti',
+        'Buscando solicitud de viaje',
+        'Oportunidades',
+        'CLP\u00A09,000 adicionales al completar 10\u00A0solicitud de viaje (solo solicitud de viaje)',
+        '+CLP\u00A01,200',
+        '+CLP\u00A01,100',
+        '+CLP\u00A0950',
+        '1-4 min',
+      ],
+      {includePickupDistance: true},
+    );
+
+    expect(offer.priceClp).toBeNull();
+    expect(offer.totalKm).toBeNull();
+  });
 });

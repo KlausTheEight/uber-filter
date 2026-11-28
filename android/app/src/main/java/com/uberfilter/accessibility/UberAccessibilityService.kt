@@ -1,6 +1,7 @@
 package com.uberfilter.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Log
@@ -11,11 +12,10 @@ class UberAccessibilityService : AccessibilityService() {
 
   companion object {
     private const val TAG = "UberAccessibility"
-    private const val MIN_EXTRACT_INTERVAL_MS = 250L
-    private const val MAX_TREE_DEPTH = 25
-    private const val MAX_TEXT_NODES = 80
+    private const val MIN_CONTENT_INTERVAL_MS = 200L
+    private const val MAX_TREE_DEPTH = 30
+    private const val MAX_TEXT_NODES = 120
 
-    // Lista blanca: Uber Driver + apps de Notas para pruebas locales seguras en casa
     private val ALLOWED_PACKAGES = setOf(
       "com.ubercab.driver",
       "com.miui.notes",
@@ -36,55 +36,151 @@ class UberAccessibilityService : AccessibilityService() {
 
   private var lastExtractElapsedMs: Long = 0L
   private var lastSignature: String = ""
+  private var lastWinSummary: String = ""
 
   override fun onServiceConnected() {
     super.onServiceConnected()
     AccessibilityEventBus.isServiceConnected = true
-    Log.i(TAG, "Servicio conectado y escuchando paquetes: $ALLOWED_PACKAGES")
+    Log.i(TAG, "Servicio conectado (a11yTool=true, multi-ventana) escuchando: $ALLOWED_PACKAGES")
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     if (event == null) return
 
-    val pkg = event.packageName?.toString() ?: return
-    if (pkg !in ALLOWED_PACKAGES) return
+    try {
+      val eventType = event.eventType
+      val isWindowTransition =
+        eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+          eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
 
-    val nowElapsed = SystemClock.elapsedRealtime()
-    if (nowElapsed - lastExtractElapsedMs < MIN_EXTRACT_INTERVAL_MS) {
-      return
+      val nowElapsed = SystemClock.elapsedRealtime()
+      if (!isWindowTransition && nowElapsed - lastExtractElapsedMs < MIN_CONTENT_INTERVAL_MS) {
+        return
+      }
+
+      val targetPkg = resolveTargetPackage(event) ?: return
+
+      if (targetPkg == "com.ubercab.driver") {
+        logActiveWindowsIfChanged()
+      }
+
+      val roots = collectTargetWindowRoots(targetPkg)
+      if (roots.isEmpty()) return
+
+      lastExtractElapsedMs = nowElapsed
+
+      val textNodes = ArrayList<String>(48)
+      var rejectBounds: CapturedBounds? = null
+
+      for (root in roots) {
+        traverseTree(root, depth = 0, outTexts = textNodes) { candidateBounds ->
+          if (rejectBounds == null) {
+            rejectBounds = candidateBounds
+          }
+        }
+      }
+
+      if (textNodes.isEmpty()) return
+
+      val signature = "$targetPkg|${textNodes.joinToString("|")}"
+      if (signature == lastSignature) return
+      lastSignature = signature
+
+      val snapshot = ScreenSnapshot(
+        packageName = targetPkg,
+        timestampMs = System.currentTimeMillis(),
+        textNodes = textNodes,
+        rejectButtonBounds = rejectBounds,
+      )
+
+      AccessibilityEventBus.publish(snapshot)
+
+      Log.d(
+        TAG,
+        "Captura [$targetPkg] (win=${roots.size}, nodos=${textNodes.size}) rejectBounds=$rejectBounds -> $textNodes",
+      )
+    } catch (e: Exception) {
+      Log.w(TAG, "Evento descartado de forma segura: ${e.message}")
+    }
+  }
+
+  private fun logActiveWindowsIfChanged() {
+    val allWindows = try {
+      windows
+    } catch (_: Exception) {
+      null
+    } ?: return
+
+    val summary = allWindows
+      .sortedByDescending { it.layer }
+      .joinToString("; ") { w ->
+        val r = w.root
+        "t=${w.type}/l=${w.layer}/pkg=${r?.packageName}/ch=${r?.childCount ?: -1}"
+      }
+
+    if (summary != lastWinSummary) {
+      lastWinSummary = summary
+      Log.d(TAG, "Ventanas activas: [$summary]")
+    }
+  }
+
+  private fun resolveTargetPackage(event: AccessibilityEvent): String? {
+    val eventPkg = event.packageName?.toString()
+    if (eventPkg != null && eventPkg in ALLOWED_PACKAGES && eventPkg != packageName) {
+      return eventPkg
     }
 
-    val root = rootInActiveWindow ?: return
-    lastExtractElapsedMs = nowElapsed
+    val activePkg = rootInActiveWindow?.packageName?.toString()
+    if (activePkg != null && activePkg in ALLOWED_PACKAGES && activePkg != packageName) {
+      return activePkg
+    }
 
-    val textNodes = ArrayList<String>(32)
-    var rejectBounds: CapturedBounds? = null
+    val allWindows = try {
+      windows
+    } catch (_: Exception) {
+      null
+    } ?: return null
 
-    traverseTree(root, depth = 0, outTexts = textNodes) { candidateBounds ->
-      if (rejectBounds == null) {
-        rejectBounds = candidateBounds
+    return allWindows
+      .sortedByDescending { it.layer }
+      .firstNotNullOfOrNull { win ->
+        val pkg = win.root?.packageName?.toString()
+        if (pkg != null && pkg in ALLOWED_PACKAGES && pkg != packageName) pkg else null
+      }
+  }
+
+  private fun collectTargetWindowRoots(targetPackage: String): List<AccessibilityNodeInfo> {
+    val collected = ArrayList<AccessibilityNodeInfo>(4)
+    val seenWindowIds = HashSet<Int>()
+
+    val allWindows = try {
+      windows
+    } catch (_: Exception) {
+      null
+    }
+
+    if (allWindows != null) {
+      for (window in allWindows.sortedByDescending { it.layer }) {
+        val root = window.root ?: continue
+        val rootPkg = root.packageName?.toString()
+        if (rootPkg == targetPackage && rootPkg != packageName && seenWindowIds.add(root.windowId)) {
+          collected.add(root)
+        }
       }
     }
 
-    if (textNodes.isEmpty()) return
+    val activeRoot = rootInActiveWindow
+    val activePkg = activeRoot?.packageName?.toString()
+    if (
+      activeRoot != null &&
+      activePkg == targetPackage &&
+      activePkg != packageName &&
+      seenWindowIds.add(activeRoot.windowId)
+    ) {
+      collected.add(activeRoot)
+    }
 
-    val signature = "$pkg|${textNodes.joinToString("|")}"
-    if (signature == lastSignature) return
-    lastSignature = signature
-
-    val snapshot = ScreenSnapshot(
-      packageName = pkg,
-      timestampMs = System.currentTimeMillis(),
-      textNodes = textNodes,
-      rejectButtonBounds = rejectBounds,
-    )
-
-    AccessibilityEventBus.publish(snapshot)
-
-    Log.d(
-      TAG,
-      "Captura [$pkg] (${textNodes.size} nodos) rejectBounds=$rejectBounds -> $textNodes",
-    )
+    return collected
   }
 
   private fun traverseTree(
@@ -100,9 +196,9 @@ class UberAccessibilityService : AccessibilityService() {
     val text = node.text?.toString()?.trim()
     val contentDesc = node.contentDescription?.toString()?.trim()
 
-    if (!text.isNullOrEmpty()) {
-      // Si un EditText/Nota tiene varias líneas, las separamos como nodos individuales
-      text.lineSequence()
+    val effectiveText = if (!text.isNullOrEmpty()) text else contentDesc
+    if (!effectiveText.isNullOrEmpty()) {
+      effectiveText.lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .forEach { line ->
@@ -131,13 +227,22 @@ class UberAccessibilityService : AccessibilityService() {
 
     val childCount = node.childCount
     for (i in 0 until childCount) {
-      val child = node.getChild(i) ?: continue
+      val child = try {
+        node.getChild(i)
+      } catch (_: Exception) {
+        null
+      } ?: continue
       traverseTree(child, depth + 1, outTexts, onRejectCandidate)
     }
   }
 
   override fun onInterrupt() {
     Log.w(TAG, "Servicio interrumpido por el sistema")
+  }
+
+  override fun onUnbind(intent: Intent?): Boolean {
+    AccessibilityEventBus.isServiceConnected = false
+    return super.onUnbind(intent)
   }
 
   override fun onDestroy() {

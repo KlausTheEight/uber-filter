@@ -7,7 +7,11 @@ export interface ParseOfferOptions {
   rejectButtonBounds?: ScreenBounds;
 }
 
-const PRICE_REGEX = /(?:CLP\s*|\$\s*)(\d{1,3}(?:\.\d{3})+|\d{3,6})(?!\d)/i;
+const RATE_PER_KM_REGEX = /\/\s*km\b/i;
+const SURGE_OR_PROMO_REGEX =
+  /^\s*\+|adicionales|al completar|oportunidades|ganancias|bono|promo/i;
+const PRICE_REGEX =
+  /(?:CLP\s*|\$\s*)(\d{1,3}(?:[.,]\d{3})+|\d{3,6})(?!\d)(?!\s*\/\s*km)/i;
 const DISTANCE_REGEX = /(\d+(?:[.,]\d+)?)\s*(km|m)\b/i;
 const DURATION_REGEX = /\b\d+\s*min\b/i;
 const CASH_REGEX = /\b(efectivo|cash)\b/i;
@@ -15,7 +19,7 @@ const CASH_REGEX = /\b(efectivo|cash)\b/i;
 const PICKUP_HINTS = /(distancia|recogida|recoger|pickup|away)/i;
 const TRIP_HINTS = /(de viaje|viaje|trip|recorrido)/i;
 const ADDRESS_SIGNAL_REGEX =
-  /,|\b\d{1,5}\b|\b(av|avda|avenida|calle|pasaje|pje|camino|ruta|autopista|mall|metro|plaza|parque|sta|santa|santo|gral|general|pdte|presidente)\b/i;
+  /,|\b\d{1,5}\b|\b(av|avda|avenida|calle|pasaje|pje|camino|ruta|autopista|mall|metro|plaza|parque|sta|santa|santo|gral|general|pdte|presidente|cnel|coronel)\b/i;
 
 const UI_NOISE_EXACT = new Set([
   'uberx',
@@ -27,18 +31,23 @@ const UI_NOISE_EXACT = new Set([
   'uber planet',
   'uber moto',
   'aceptar',
+  'me interesa',
   'rechazar',
   'ignorar',
   'exclusivo',
   'efectivo',
   'pago en efectivo',
   'viaje en efectivo',
+  'pago con tarjeta',
+  'tarjeta',
   'cash',
+  'guest',
   'verificado',
   'usuario verificado',
   'tarifa dinamica',
   'alta demanda',
   'radar de viajes',
+  'radar de solicitud de viaje',
   'x',
 ]);
 
@@ -48,9 +57,12 @@ function roundKm(value: number): number {
 
 function parsePriceClp(textNodes: string[]): number | null {
   for (const raw of textNodes) {
+    if (RATE_PER_KM_REGEX.test(raw) || SURGE_OR_PROMO_REGEX.test(raw)) {
+      continue;
+    }
     const match = raw.match(PRICE_REGEX);
     if (match) {
-      const numeric = parseInt(match[1].replace(/\./g, ''), 10);
+      const numeric = parseInt(match[1].replace(/[.,]/g, ''), 10);
       if (Number.isFinite(numeric) && numeric > 0) {
         return numeric;
       }
@@ -60,6 +72,9 @@ function parsePriceClp(textNodes: string[]): number | null {
 }
 
 function extractDistanceKm(node: string): number | null {
+  if (RATE_PER_KM_REGEX.test(node)) {
+    return null;
+  }
   const match = node.match(DISTANCE_REGEX);
   if (!match) {
     return null;
@@ -120,6 +135,7 @@ function isAddressCandidate(node: string): boolean {
     return false;
   }
   if (
+    RATE_PER_KM_REGEX.test(trimmed) ||
     PRICE_REGEX.test(trimmed) ||
     DISTANCE_REGEX.test(trimmed) ||
     DURATION_REGEX.test(trimmed) ||
