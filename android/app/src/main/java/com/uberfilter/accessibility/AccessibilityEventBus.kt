@@ -15,12 +15,16 @@ data class ScreenSnapshot(
 )
 
 data class OverlayPayload(
+  val offerHash: String,
   val light: String,
   val badge: String,
   val headline: String,
   val subline: String,
   val meta: String,
   val autoHideMs: Long,
+  val autoRejectDelaySec: Int,
+  val dryRun: Boolean,
+  val targetPackage: String,
 )
 
 object AccessibilityEventBus {

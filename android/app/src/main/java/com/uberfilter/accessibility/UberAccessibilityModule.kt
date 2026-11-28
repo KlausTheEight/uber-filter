@@ -8,6 +8,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 
@@ -80,26 +81,33 @@ class UberAccessibilityModule(
   }
 
   @ReactMethod
-  fun showOverlay(
-    light: String,
-    badge: String,
-    headline: String,
-    subline: String,
-    meta: String,
-    autoHideMs: Double,
-    promise: Promise,
-  ) {
-    val shown = AccessibilityEventBus.showOverlay(
-      OverlayPayload(
-        light = light,
-        badge = badge,
-        headline = headline,
-        subline = subline,
-        meta = meta,
-        autoHideMs = autoHideMs.toLong().coerceAtLeast(0L),
-      ),
+  fun showOverlay(payloadMap: ReadableMap, promise: Promise) {
+    val payload = OverlayPayload(
+      offerHash = payloadMap.getString("offerHash") ?: "",
+      light = payloadMap.getString("light") ?: "UNKNOWN",
+      badge = payloadMap.getString("badge") ?: "UBERFILTER",
+      headline = payloadMap.getString("headline") ?: "",
+      subline = payloadMap.getString("subline") ?: "",
+      meta = payloadMap.getString("meta") ?: "",
+      autoHideMs = if (payloadMap.hasKey("autoHideMs")) {
+        payloadMap.getDouble("autoHideMs").toLong().coerceAtLeast(0L)
+      } else {
+        12000L
+      },
+      autoRejectDelaySec = if (payloadMap.hasKey("autoRejectDelaySec")) {
+        payloadMap.getInt("autoRejectDelaySec")
+      } else {
+        0
+      },
+      dryRun = if (payloadMap.hasKey("dryRun")) {
+        payloadMap.getBoolean("dryRun")
+      } else {
+        true
+      },
+      targetPackage = payloadMap.getString("targetPackage") ?: "com.ubercab.driver",
     )
-    promise.resolve(shown)
+
+    promise.resolve(AccessibilityEventBus.showOverlay(payload))
   }
 
   @ReactMethod

@@ -82,7 +82,6 @@ export function DashboardScreen(): React.JSX.Element {
   const simulateNightRef = useRef(simulateNight);
   simulateNightRef.current = simulateNight;
 
-  // Hidrata configuración persistida en SharedPreferences al iniciar la app
   useEffect(() => {
     const storage = storageRef.current;
     if (!(storage instanceof HydratableStorage)) {
@@ -154,7 +153,13 @@ export function DashboardScreen(): React.JSX.Element {
         const evaluated = evaluateOffer(parsed, currentSettings, {
           now: evalDate,
         });
-        showNativeOverlay(buildOverlayPayload(parsed, evaluated, 15000));
+        showNativeOverlay(
+          buildOverlayPayload(parsed, evaluated, {
+            autoHideMs: 15000,
+            dryRun: currentSettings.dryRunMode,
+            targetPackage: snapshot.packageName,
+          }),
+        );
       }
     });
 
@@ -211,8 +216,21 @@ export function DashboardScreen(): React.JSX.Element {
     : null;
 
   const handleTestOverlay = (): void => {
-    showNativeOverlay(buildOverlayPayload(offer, evaluation, 8000));
+    showNativeOverlay(
+      buildOverlayPayload(
+        {...offer, offerHash: `${offer.offerHash}_test_${Date.now()}`},
+        evaluation,
+        {
+          autoHideMs: 8000,
+          dryRun: true,
+          targetPackage: 'com.uberfilter.test',
+        },
+      ),
+    );
   };
+
+  const yellowDelaySec =
+    settings.redAutoRejectSeconds * settings.yellowTimerMultiplier;
 
   return (
     <View style={styles.root}>
@@ -225,7 +243,7 @@ export function DashboardScreen(): React.JSX.Element {
             <Text style={styles.appTitle}>UberFilter · Quilicura</Text>
             <Text style={styles.appSubtitle}>
               {source === 'LIVE'
-                ? 'Modo lectura real + Overlay flotante'
+                ? 'Modo lectura real + Overlay + Auto-Rechazo'
                 : 'Modo simulador local'}
             </Text>
           </View>
@@ -281,7 +299,7 @@ export function DashboardScreen(): React.JSX.Element {
           <TouchableOpacity
             style={styles.overlayActionPrimary}
             onPress={handleTestOverlay}>
-            <Text style={styles.overlayActionText}>Probar Overlay (8s)</Text>
+            <Text style={styles.overlayActionText}>Probar Overlay</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.overlayActionSecondary}
@@ -336,7 +354,7 @@ export function DashboardScreen(): React.JSX.Element {
           {evaluation.autoRejectDelaySec !== null && (
             <Text style={styles.timerText}>
               Auto-rechazo en {evaluation.autoRejectDelaySec}s (
-              {settings.dryRunMode ? 'Dry-Run' : 'Real'})
+              {settings.dryRunMode ? 'Dry-Run seguro' : 'REAL'})
             </Text>
           )}
         </View>
@@ -371,8 +389,102 @@ export function DashboardScreen(): React.JSX.Element {
           </>
         )}
 
-        {/* Controles rápidos de reglas (guardados automáticamente en disco) */}
-        <Text style={styles.sectionTitle}>Ajustes guardados en dispositivo</Text>
+        {/* Bloque Auto-Rechazo (CU-04) */}
+        <Text style={styles.sectionTitle}>Auto-Rechazo (CU-04)</Text>
+        <View style={styles.panel}>
+          <View style={styles.row}>
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowLabel}>Activar Auto-Rechazo</Text>
+              <Text style={styles.rowHint}>
+                Muestra cuenta regresiva y botón CANCELAR en el overlay
+              </Text>
+            </View>
+            <Switch
+              value={settings.autoRejectEnabled}
+              onValueChange={val => updateSettings({autoRejectEnabled: val})}
+            />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowLabel}>Modo Seguro (Dry-Run)</Text>
+              <Text style={styles.rowHint}>
+                {settings.dryRunMode
+                  ? 'Simula el rechazo sin tocar la X real de Uber'
+                  : 'ATENCIÓN: tocará automáticamente la X de Uber'}
+              </Text>
+            </View>
+            <Switch
+              value={settings.dryRunMode}
+              onValueChange={val => updateSettings({dryRunMode: val})}
+            />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <View>
+              <Text style={styles.rowLabel}>Espera en ROJO (seg)</Text>
+              <Text style={styles.rowHint}>
+                Amarillo:{' '}
+                {settings.enableYellowAutoReject
+                  ? `${yellowDelaySec}s (${settings.yellowTimerMultiplier}x)`
+                  : 'Sin auto-rechazo'}
+              </Text>
+            </View>
+            <View style={styles.stepper}>
+              <TouchableOpacity
+                style={styles.stepBtn}
+                onPress={() =>
+                  updateSettings({
+                    redAutoRejectSeconds: Math.max(
+                      2,
+                      settings.redAutoRejectSeconds - 1,
+                    ),
+                  })
+                }>
+                <Text style={styles.stepBtnText}>-1s</Text>
+              </TouchableOpacity>
+              <Text style={styles.stepValue}>
+                {settings.redAutoRejectSeconds}s
+              </Text>
+              <TouchableOpacity
+                style={styles.stepBtn}
+                onPress={() =>
+                  updateSettings({
+                    redAutoRejectSeconds: Math.min(
+                      12,
+                      settings.redAutoRejectSeconds + 1,
+                    ),
+                  })
+                }>
+                <Text style={styles.stepBtnText}>+1s</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowLabel}>Auto-rechazar también AMARILLO</Text>
+              <Text style={styles.rowHint}>
+                Da {yellowDelaySec}s antes de rechazar tarifa casi mínima
+              </Text>
+            </View>
+            <Switch
+              value={settings.enableYellowAutoReject}
+              onValueChange={val =>
+                updateSettings({enableYellowAutoReject: val})
+              }
+            />
+          </View>
+        </View>
+
+        {/* Controles rápidos de reglas */}
+        <Text style={styles.sectionTitle}>Reglas guardadas en dispositivo</Text>
         <View style={styles.panel}>
           <View style={styles.row}>
             <View style={styles.rowTextWrap}>
@@ -489,25 +601,6 @@ export function DashboardScreen(): React.JSX.Element {
 
           <View style={styles.divider} />
 
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>
-                Simular timer de auto-rechazo
-              </Text>
-              <Text style={styles.rowHint}>
-                Rojo {settings.redAutoRejectSeconds}s · Amarillo{' '}
-                {settings.redAutoRejectSeconds * settings.yellowTimerMultiplier}
-                s
-              </Text>
-            </View>
-            <Switch
-              value={settings.autoRejectEnabled}
-              onValueChange={val => updateSettings({autoRejectEnabled: val})}
-            />
-          </View>
-
-          <View style={styles.divider} />
-
           <TouchableOpacity
             style={styles.resetBtn}
             onPress={handleResetSettings}>
@@ -523,6 +616,12 @@ export function DashboardScreen(): React.JSX.Element {
           </Text>
           <Text style={styles.debugLine}>
             Destino: {offer.destinationText ?? 'No detectado'}
+          </Text>
+          <Text style={styles.debugLine}>
+            Botón X:{' '}
+            {offer.rejectButtonBounds
+              ? `Detectado (${offer.rejectButtonBounds.left},${offer.rejectButtonBounds.top})`
+              : 'No detectado'}
           </Text>
           <Text style={styles.debugLine}>Hash: {offer.offerHash}</Text>
         </View>

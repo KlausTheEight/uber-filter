@@ -17,14 +17,7 @@ interface UberAccessibilityNativeModule {
   getStorageItem(key: string): Promise<string | null>;
   setStorageItem(key: string, value: string): Promise<boolean>;
   removeStorageItem(key: string): Promise<boolean>;
-  showOverlay(
-    light: string,
-    badge: string,
-    headline: string,
-    subline: string,
-    meta: string,
-    autoHideMs: number,
-  ): Promise<boolean>;
+  showOverlay(payload: OverlayDisplayPayload): Promise<boolean>;
   hideOverlay(): void;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
@@ -79,14 +72,7 @@ export async function showNativeOverlay(
   if (!nativeModule) {
     return false;
   }
-  return nativeModule.showOverlay(
-    payload.light,
-    payload.badge,
-    payload.headline,
-    payload.subline,
-    payload.meta,
-    payload.autoHideMs,
-  );
+  return nativeModule.showOverlay(payload);
 }
 
 export function hideNativeOverlay(): void {

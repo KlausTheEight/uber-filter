@@ -19,6 +19,7 @@ import android.widget.TextView
 
 class OverlayBannerController(
   private val service: AccessibilityService,
+  private val onAutoRejectTriggered: (OverlayPayload) -> Unit,
 ) {
   companion object {
     private const val TAG = "UberOverlay"
@@ -35,11 +36,32 @@ class OverlayBannerController(
   private var headlineView: TextView? = null
   private var sublineView: TextView? = null
   private var metaView: TextView? = null
+  private var actionRow: LinearLayout? = null
+  private var countdownView: TextView? = null
+  private var cancelBtnView: TextView? = null
+
   private var hideRunnable: Runnable? = null
+  private var countdownRunnable: Runnable? = null
+
+  private var activePayload: OverlayPayload? = null
+  private var activeOfferHash: String? = null
+  private var cancelledOfferHash: String? = null
+  private var remainingSec: Int = 0
 
   fun show(payload: OverlayPayload) {
     mainHandler.post {
       showOnMainThread(payload)
+    }
+  }
+
+  fun showTransientStatus(message: String, hideAfterMs: Long = 2500L) {
+    mainHandler.post {
+      if (rootContainer == null) return@post
+      cancelCountdown()
+      actionRow?.visibility = View.VISIBLE
+      countdownView?.text = message
+      cancelBtnView?.visibility = View.GONE
+      scheduleAutoHide(hideAfterMs)
     }
   }
 
@@ -50,30 +72,8 @@ class OverlayBannerController(
   }
 
   private fun showOnMainThread(payload: OverlayPayload) {
-    cancelScheduledHide()
-
-    if (rootContainer == null) {
-      val container = buildBannerView()
-      val params = WindowManager.LayoutParams(
-        WindowManager.LayoutParams.MATCH_PARENT,
-        WindowManager.LayoutParams.WRAP_CONTENT,
-        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-          WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-        PixelFormat.TRANSLUCENT,
-      ).apply {
-        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        y = dp(10)
-      }
-
-      try {
-        windowManager.addView(container, params)
-        rootContainer = container
-      } catch (e: Exception) {
-        Log.e(TAG, "No se pudo mostrar el overlay: ${e.message}", e)
-        return
-      }
-    }
+    ensureViewAttached()
+    if (rootContainer == null) return
 
     val (cardColor, badgeColor) = resolveColors(payload.light)
     cardBgDrawable?.setColor(cardColor)
@@ -85,15 +85,109 @@ class OverlayBannerController(
     metaView?.text = payload.meta
     metaView?.visibility = if (payload.meta.isBlank()) View.GONE else View.VISIBLE
 
-    if (payload.autoHideMs > 0L) {
+    val isSameOffer = payload.offerHash.isNotBlank() && payload.offerHash == activeOfferHash
+    activePayload = payload
+
+    if (isSameOffer) {
+      // Misma oferta: no reiniciamos el countdown ni pisamos una cancelación manual
+      if (payload.autoRejectDelaySec <= 0 && countdownRunnable != null) {
+        cancelCountdown()
+        actionRow?.visibility = View.GONE
+      }
+      if (countdownRunnable == null) {
+        scheduleAutoHide(payload.autoHideMs)
+      }
+      return
+    }
+
+    activeOfferHash = payload.offerHash
+    if (cancelledOfferHash != null && cancelledOfferHash != payload.offerHash) {
+      cancelledOfferHash = null
+    }
+
+    cancelCountdown()
+
+    if (payload.autoRejectDelaySec > 0 && cancelledOfferHash != payload.offerHash) {
+      startCountdown(payload)
+    } else {
+      actionRow?.visibility = View.GONE
+      scheduleAutoHide(payload.autoHideMs)
+    }
+  }
+
+  private fun startCountdown(payload: OverlayPayload) {
+    remainingSec = payload.autoRejectDelaySec
+    actionRow?.visibility = View.VISIBLE
+    cancelBtnView?.visibility = View.VISIBLE
+    updateCountdownLabel(payload, remainingSec)
+
+    val minHideMs = ((payload.autoRejectDelaySec + 5) * 1000L).coerceAtLeast(payload.autoHideMs)
+    scheduleAutoHide(minHideMs)
+
+    val ticker = object : Runnable {
+      override fun run() {
+        val current = activePayload ?: return
+        if (current.offerHash != payload.offerHash || cancelledOfferHash == payload.offerHash) {
+          return
+        }
+        remainingSec -= 1
+        if (remainingSec > 0) {
+          updateCountdownLabel(current, remainingSec)
+          mainHandler.postDelayed(this, 1000L)
+        } else {
+          countdownRunnable = null
+          countdownView?.text = if (current.dryRun) {
+            "Ejecutando Dry-Run..."
+          } else {
+            "Rechazando oferta..."
+          }
+          cancelBtnView?.visibility = View.GONE
+          onAutoRejectTriggered(current)
+        }
+      }
+    }
+
+    countdownRunnable = ticker
+    mainHandler.postDelayed(ticker, 1000L)
+  }
+
+  private fun updateCountdownLabel(payload: OverlayPayload, sec: Int) {
+    val suffix = if (payload.dryRun) " (Dry-Run)" else ""
+    countdownView?.text = "Auto-rechazo en ${sec}s$suffix"
+  }
+
+  private fun cancelActiveCountdownByUser() {
+    val hash = activeOfferHash
+    if (!hash.isNullOrBlank()) {
+      cancelledOfferHash = hash
+    }
+    cancelCountdown()
+    actionRow?.visibility = View.VISIBLE
+    countdownView?.text = "Auto-rechazo cancelado"
+    cancelBtnView?.visibility = View.GONE
+    scheduleAutoHide(6000L)
+  }
+
+  private fun cancelCountdown() {
+    countdownRunnable?.let { mainHandler.removeCallbacks(it) }
+    countdownRunnable = null
+    remainingSec = 0
+  }
+
+  private fun scheduleAutoHide(delayMs: Long) {
+    cancelScheduledHide()
+    if (delayMs > 0L) {
       val runnable = Runnable { hideOnMainThread() }
       hideRunnable = runnable
-      mainHandler.postDelayed(runnable, payload.autoHideMs)
+      mainHandler.postDelayed(runnable, delayMs)
     }
   }
 
   private fun hideOnMainThread() {
     cancelScheduledHide()
+    cancelCountdown()
+    activePayload = null
+    activeOfferHash = null
     val container = rootContainer ?: return
     try {
       windowManager.removeView(container)
@@ -107,12 +201,39 @@ class OverlayBannerController(
       headlineView = null
       sublineView = null
       metaView = null
+      actionRow = null
+      countdownView = null
+      cancelBtnView = null
     }
   }
 
   private fun cancelScheduledHide() {
     hideRunnable?.let { mainHandler.removeCallbacks(it) }
     hideRunnable = null
+  }
+
+  private fun ensureViewAttached() {
+    if (rootContainer != null) return
+
+    val container = buildBannerView()
+    val params = WindowManager.LayoutParams(
+      WindowManager.LayoutParams.MATCH_PARENT,
+      WindowManager.LayoutParams.WRAP_CONTENT,
+      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+      y = dp(10)
+    }
+
+    try {
+      windowManager.addView(container, params)
+      rootContainer = container
+    } catch (e: Exception) {
+      Log.e(TAG, "No se pudo mostrar el overlay: ${e.message}", e)
+    }
   }
 
   private fun buildBannerView(): FrameLayout {
@@ -201,10 +322,60 @@ class OverlayBannerController(
     }
     metaView = meta
 
+    // Barra de Auto-Rechazo + botón CANCELAR
+    val actionBarBg = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(10).toFloat()
+      setColor(Color.parseColor("#4D000000"))
+    }
+    val row = LinearLayout(service).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      background = actionBarBg
+      setPadding(dp(10), dp(7), dp(8), dp(7))
+      visibility = View.GONE
+      layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+      ).apply {
+        topMargin = dp(8)
+      }
+    }
+    actionRow = row
+
+    val countdown = TextView(service).apply {
+      setTextColor(Color.parseColor("#FEF08A"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+      setTypeface(null, Typeface.BOLD)
+      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    }
+    countdownView = countdown
+
+    val cancelBg = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(8).toFloat()
+      setColor(Color.WHITE)
+    }
+    val cancelBtn = TextView(service).apply {
+      text = "CANCELAR"
+      background = cancelBg
+      setTextColor(Color.parseColor("#0F172A"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      setTypeface(null, Typeface.BOLD)
+      setPadding(dp(12), dp(6), dp(12), dp(6))
+      setOnClickListener { cancelActiveCountdownByUser() }
+    }
+    cancelBtnView = cancelBtn
+
+    row.addView(countdown)
+    row.addView(cancelBtn)
+
     card.addView(topRow)
     card.addView(headline)
     card.addView(subline)
     card.addView(meta)
+    card.addView(row)
+
     outer.addView(
       card,
       FrameLayout.LayoutParams(

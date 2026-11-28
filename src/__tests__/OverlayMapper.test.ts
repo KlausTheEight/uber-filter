@@ -23,57 +23,98 @@ describe('OverlayMapper', () => {
     expect(uberIdleMap.destinationText).toBeNull();
   });
 
-  it('parsea y arma overlay para captura real de Uber (CLP14,830 Puente Alto)', () => {
+  it('parsea y arma overlay con countdown para Uber Priority real (Santiago Centro)', () => {
     const offer = parseOfferFromTextNodes(
       [
-        'UberX',
+        'Uber Priority',
         'Exclusivo',
-        'CLP14,830',
-        'CLP373/km est.',
+        'CLP6,716',
+        'CLP405/km est.',
         'Pago con tarjeta',
-        '4.88',
-        '+CLP550.00 incluido',
-        'Cata',
-        '4 min (1.0\u00A0km)',
-        'Lenga, Quilicura',
-        '52\u00A0min (38.8\u00A0km)',
-        'Volcán Tronador 3686, Puente Alto',
-        'Viaje largo (35+\u00A0min)',
+        '4.76',
+        'gloria',
+        '+CLP940.00 incluido para inicio de viaje prioritario',
+        '6 min (1.9\u00A0km)',
+        'Pasaje Teno, Quilicura',
+        '21\u00A0min (14.7\u00A0km)',
+        'Padre Miguel de Olivares 1625, Barrio Parque Almagro, Santiago Centro',
         'Aceptar',
       ],
       {includePickupDistance: true},
     );
 
     expect(isOfferCandidate(offer)).toBe(true);
-    expect(offer.priceClp).toBe(14830);
-    expect(offer.totalKm).toBe(39.8);
-    expect(offer.originText).toBe('Lenga, Quilicura');
-    expect(offer.destinationText).toBe('Volcán Tronador 3686, Puente Alto');
+    expect(offer.priceClp).toBe(6716);
+    expect(offer.totalKm).toBe(16.6);
+    expect(offer.originText).toBe('Pasaje Teno, Quilicura');
 
-    const evaluation = evaluateOffer(offer, DEFAULT_SETTINGS, {
-      now: new Date(2026, 10, 28, 14, 10, 0),
+    const evaluation = evaluateOffer(
+      offer,
+      {...DEFAULT_SETTINGS, autoRejectEnabled: true, dryRunMode: true},
+      {now: new Date(2026, 10, 28, 15, 11, 0)},
+    );
+    const payload = buildOverlayPayload(offer, evaluation, {
+      autoHideMs: 12000,
+      dryRun: true,
+      targetPackage: 'com.ubercab.driver',
     });
-    const payload = buildOverlayPayload(offer, evaluation, 12000);
 
     expect(payload.light).toBe('RED');
     expect(payload.badge).toBe('UBERFILTER · ROJO');
     expect(payload.headline).toContain('FUERA DE ZONA');
-    expect(payload.meta).toBe('$14830 · 39.8 km · Tarjeta');
+    expect(payload.autoRejectDelaySec).toBe(5);
+    expect(payload.dryRun).toBe(true);
+    expect(payload.offerHash).toBe(offer.offerHash);
   });
 
-  it('construye payload de overlay para efectivo en horario nocturno', () => {
+  it('extiende autoHideMs para que el banner no desaparezca antes de un timer AMARILLO (15s)', () => {
     const offer = parseOfferFromTextNodes(
-      UBER_SNAPSHOTS.quilicuraCashStandard,
+      [
+        'UberX',
+        '$2.400',
+        '5,0 km de viaje',
+        'Av. Lo Cruzat 0350, Quilicura',
+        'Mall Arauco Quilicura',
+      ],
       {includePickupDistance: true},
     );
-    const evaluation = evaluateOffer(offer, DEFAULT_SETTINGS, {
-      now: new Date(2026, 10, 25, 22, 0, 0),
+    const evaluation = evaluateOffer(
+      offer,
+      {
+        ...DEFAULT_SETTINGS,
+        autoRejectEnabled: true,
+        redAutoRejectSeconds: 5,
+        yellowTimerMultiplier: 3,
+        enableYellowAutoReject: true,
+      },
+      {now: new Date(2026, 10, 28, 15, 0, 0)},
+    );
+
+    const payload = buildOverlayPayload(offer, evaluation, {
+      autoHideMs: 12000,
+      dryRun: false,
     });
 
-    const payload = buildOverlayPayload(offer, evaluation, 10000);
+    expect(payload.light).toBe('YELLOW');
+    expect(payload.autoRejectDelaySec).toBe(15);
+    expect(payload.autoHideMs).toBe(20000);
+    expect(payload.dryRun).toBe(false);
+  });
 
-    expect(payload.light).toBe('RED');
-    expect(payload.headline).toContain('EFECTIVO');
-    expect(payload.autoHideMs).toBe(10000);
+  it('no envía countdown cuando el resultado es GREEN', () => {
+    const offer = parseOfferFromTextNodes(
+      UBER_SNAPSHOTS.quilicuraCardGoodRate,
+      {includePickupDistance: true},
+    );
+    const evaluation = evaluateOffer(
+      offer,
+      {...DEFAULT_SETTINGS, autoRejectEnabled: true},
+      {now: new Date(2026, 10, 28, 15, 0, 0)},
+    );
+
+    const payload = buildOverlayPayload(offer, evaluation);
+
+    expect(payload.light).toBe('GREEN');
+    expect(payload.autoRejectDelaySec).toBe(0);
   });
 });
