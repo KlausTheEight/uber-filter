@@ -36,12 +36,18 @@ class UberAccessibilityService : AccessibilityService() {
 
   private var lastExtractElapsedMs: Long = 0L
   private var lastSignature: String = ""
-  private var lastWinSummary: String = ""
+  private var overlayController: OverlayBannerController? = null
 
   override fun onServiceConnected() {
     super.onServiceConnected()
+    val controller = OverlayBannerController(this)
+    overlayController = controller
+    AccessibilityEventBus.registerOverlayHandlers(
+      onShow = { payload -> controller.show(payload) },
+      onHide = { controller.hide() },
+    )
     AccessibilityEventBus.isServiceConnected = true
-    Log.i(TAG, "Servicio conectado (a11yTool=true, multi-ventana) escuchando: $ALLOWED_PACKAGES")
+    Log.i(TAG, "Servicio conectado (a11yTool=true + overlay listo): $ALLOWED_PACKAGES")
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -59,11 +65,6 @@ class UberAccessibilityService : AccessibilityService() {
       }
 
       val targetPkg = resolveTargetPackage(event) ?: return
-
-      if (targetPkg == "com.ubercab.driver") {
-        logActiveWindowsIfChanged()
-      }
-
       val roots = collectTargetWindowRoots(targetPkg)
       if (roots.isEmpty()) return
 
@@ -101,26 +102,6 @@ class UberAccessibilityService : AccessibilityService() {
       )
     } catch (e: Exception) {
       Log.w(TAG, "Evento descartado de forma segura: ${e.message}")
-    }
-  }
-
-  private fun logActiveWindowsIfChanged() {
-    val allWindows = try {
-      windows
-    } catch (_: Exception) {
-      null
-    } ?: return
-
-    val summary = allWindows
-      .sortedByDescending { it.layer }
-      .joinToString("; ") { w ->
-        val r = w.root
-        "t=${w.type}/l=${w.layer}/pkg=${r?.packageName}/ch=${r?.childCount ?: -1}"
-      }
-
-    if (summary != lastWinSummary) {
-      lastWinSummary = summary
-      Log.d(TAG, "Ventanas activas: [$summary]")
     }
   }
 
@@ -241,13 +222,20 @@ class UberAccessibilityService : AccessibilityService() {
   }
 
   override fun onUnbind(intent: Intent?): Boolean {
-    AccessibilityEventBus.isServiceConnected = false
+    cleanupOverlay()
     return super.onUnbind(intent)
   }
 
   override fun onDestroy() {
-    AccessibilityEventBus.isServiceConnected = false
+    cleanupOverlay()
     Log.i(TAG, "Servicio destruido")
     super.onDestroy()
+  }
+
+  private fun cleanupOverlay() {
+    AccessibilityEventBus.isServiceConnected = false
+    AccessibilityEventBus.clearOverlayHandlers()
+    overlayController?.hide()
+    overlayController = null
   }
 }

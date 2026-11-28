@@ -56,15 +56,42 @@ class UberAccessibilityModule(
     reactContext.startActivity(intent)
   }
 
-  // Requeridos por NativeEventEmitter en React Native para evitar warnings
+  @ReactMethod
+  fun showOverlay(
+    light: String,
+    badge: String,
+    headline: String,
+    subline: String,
+    meta: String,
+    autoHideMs: Double,
+    promise: Promise,
+  ) {
+    val shown = AccessibilityEventBus.showOverlay(
+      OverlayPayload(
+        light = light,
+        badge = badge,
+        headline = headline,
+        subline = subline,
+        meta = meta,
+        autoHideMs = autoHideMs.toLong().coerceAtLeast(0L),
+      ),
+    )
+    promise.resolve(shown)
+  }
+
+  @ReactMethod
+  fun hideOverlay() {
+    AccessibilityEventBus.hideOverlay()
+  }
+
   @ReactMethod
   fun addListener(eventName: String) {
-    // No-op
+    // Requerido por NativeEventEmitter
   }
 
   @ReactMethod
   fun removeListeners(count: Int) {
-    // No-op
+    // Requerido por NativeEventEmitter
   }
 
   private fun emitSnapshot(snapshot: ScreenSnapshot) {
@@ -76,7 +103,7 @@ class UberAccessibilityModule(
         .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
         .emit(EVENT_SCREEN_SNAPSHOT, snapshotToWritableMap(snapshot))
     } catch (_: Exception) {
-      // Evita crashes si el motor JS está suspendido mientras la app está en segundo plano
+      // Evita crashes si el motor JS está suspendido
     }
   }
 

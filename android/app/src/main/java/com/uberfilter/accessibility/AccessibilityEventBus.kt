@@ -14,6 +14,15 @@ data class ScreenSnapshot(
   val rejectButtonBounds: CapturedBounds?,
 )
 
+data class OverlayPayload(
+  val light: String,
+  val badge: String,
+  val headline: String,
+  val subline: String,
+  val meta: String,
+  val autoHideMs: Long,
+)
+
 object AccessibilityEventBus {
   @Volatile
   var isServiceConnected: Boolean = false
@@ -24,6 +33,12 @@ object AccessibilityEventBus {
   @Volatile
   private var listener: ((ScreenSnapshot) -> Unit)? = null
 
+  @Volatile
+  private var overlayShowHandler: ((OverlayPayload) -> Unit)? = null
+
+  @Volatile
+  private var overlayHideHandler: (() -> Unit)? = null
+
   fun setListener(newListener: ((ScreenSnapshot) -> Unit)?) {
     listener = newListener
   }
@@ -31,5 +46,28 @@ object AccessibilityEventBus {
   fun publish(snapshot: ScreenSnapshot) {
     lastSnapshot = snapshot
     listener?.invoke(snapshot)
+  }
+
+  fun registerOverlayHandlers(
+    onShow: (OverlayPayload) -> Unit,
+    onHide: () -> Unit,
+  ) {
+    overlayShowHandler = onShow
+    overlayHideHandler = onHide
+  }
+
+  fun clearOverlayHandlers() {
+    overlayShowHandler = null
+    overlayHideHandler = null
+  }
+
+  fun showOverlay(payload: OverlayPayload): Boolean {
+    val handler = overlayShowHandler ?: return false
+    handler.invoke(payload)
+    return true
+  }
+
+  fun hideOverlay() {
+    overlayHideHandler?.invoke()
   }
 }

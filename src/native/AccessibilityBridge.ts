@@ -1,4 +1,5 @@
 import {NativeEventEmitter, NativeModules} from 'react-native';
+import {OverlayDisplayPayload} from '../domain/OverlayMapper';
 import {ScreenBounds} from '../domain/types';
 
 export interface NativeScreenSnapshot {
@@ -12,6 +13,15 @@ interface UberAccessibilityNativeModule {
   isServiceEnabled(): Promise<boolean>;
   getLastSnapshot(): Promise<NativeScreenSnapshot | null>;
   openAccessibilitySettings(): void;
+  showOverlay(
+    light: string,
+    badge: string,
+    headline: string,
+    subline: string,
+    meta: string,
+    autoHideMs: number,
+  ): Promise<boolean>;
+  hideOverlay(): void;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }
@@ -42,6 +52,26 @@ export async function getLastScreenSnapshot(): Promise<NativeScreenSnapshot | nu
 
 export function openAccessibilitySettings(): void {
   nativeModule?.openAccessibilitySettings();
+}
+
+export async function showNativeOverlay(
+  payload: OverlayDisplayPayload,
+): Promise<boolean> {
+  if (!nativeModule) {
+    return false;
+  }
+  return nativeModule.showOverlay(
+    payload.light,
+    payload.badge,
+    payload.headline,
+    payload.subline,
+    payload.meta,
+    payload.autoHideMs,
+  );
+}
+
+export function hideNativeOverlay(): void {
+  nativeModule?.hideOverlay();
 }
 
 export function subscribeToScreenSnapshots(

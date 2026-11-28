@@ -9,11 +9,12 @@ export interface ParseOfferOptions {
 
 const RATE_PER_KM_REGEX = /\/\s*km\b/i;
 const SURGE_OR_PROMO_REGEX =
-  /^\s*\+|adicionales|al completar|oportunidades|ganancias|bono|promo/i;
+  /^\s*\+|adicionales|al completar|oportunidades|ganancias|bono|promo|incluido/i;
+const CURRENCY_ONLY_REGEX = /^\s*(?:CLP|\$)\s*[\d.,]+\s*$/i;
 const PRICE_REGEX =
   /(?:CLP\s*|\$\s*)(\d{1,3}(?:[.,]\d{3})+|\d{3,6})(?!\d)(?!\s*\/\s*km)/i;
 const DISTANCE_REGEX = /(\d+(?:[.,]\d+)?)\s*(km|m)\b/i;
-const DURATION_REGEX = /\b\d+\s*min\b/i;
+const DURATION_REGEX = /\b\d+\+?\s*min\b/i;
 const CASH_REGEX = /\b(efectivo|cash)\b/i;
 
 const PICKUP_HINTS = /(distancia|recogida|recoger|pickup|away)/i;
@@ -48,6 +49,31 @@ const UI_NOISE_EXACT = new Set([
   'alta demanda',
   'radar de viajes',
   'radar de solicitud de viaje',
+  'hoja de ruta',
+  'inicio',
+  'descubrir',
+  'ganancias',
+  'buzon',
+  'menu',
+  'conectarse',
+  'desconectarse',
+  'no es posible desconectarse',
+  'estas conectado',
+  'estas desconectado',
+  'buscando solicitud de viaje',
+  'busca lugares',
+  'preferencias',
+  'agenda',
+  'agenda de solicitud de viaje',
+  'sugerencia para ti',
+  'mas tarde hoy',
+  'funciones de seguridad',
+  'reportar un problema con el mapa',
+  'tendencias de ganancias',
+  'ver tendencias de ganancias',
+  'ver proximas promociones',
+  'ver tiempo de conduccion',
+  'monto minimo de tarifa dinamica',
   'x',
 ]);
 
@@ -136,6 +162,8 @@ function isAddressCandidate(node: string): boolean {
   }
   if (
     RATE_PER_KM_REGEX.test(trimmed) ||
+    SURGE_OR_PROMO_REGEX.test(trimmed) ||
+    CURRENCY_ONLY_REGEX.test(trimmed) ||
     PRICE_REGEX.test(trimmed) ||
     DISTANCE_REGEX.test(trimmed) ||
     DURATION_REGEX.test(trimmed) ||

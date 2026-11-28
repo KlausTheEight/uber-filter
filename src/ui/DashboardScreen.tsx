@@ -10,15 +10,18 @@ import {
   View,
 } from 'react-native';
 import {InMemoryStorage, SettingsStore} from '../data/settingsStore';
+import {buildOverlayPayload, isOfferCandidate} from '../domain/OverlayMapper';
 import {parseOfferFromTextNodes} from '../domain/parser/OfferParser';
 import {evaluateOffer} from '../domain/RulesEngine';
 import {AppSettings, TrafficLight} from '../domain/types';
 import {
   getLastScreenSnapshot,
+  hideNativeOverlay,
   isAccessibilityServiceEnabled,
   isNativeBridgeAvailable,
   NativeScreenSnapshot,
   openAccessibilitySettings,
+  showNativeOverlay,
   subscribeToScreenSnapshots,
 } from '../native/AccessibilityBridge';
 import {SIMULATOR_PRESETS} from './OfferSimulatorPresets';
@@ -37,9 +40,9 @@ const LIGHT_THEME: Record<
 
 function buildEvaluationDate(forceNight: boolean): Date {
   if (forceNight) {
-    return new Date(2026, 10, 25, 22, 0, 0);
+    return new Date(2026, 10, 28, 22, 0, 0);
   }
-  return new Date(2026, 10, 25, 15, 0, 0);
+  return new Date();
 }
 
 export function DashboardScreen(): React.JSX.Element {
@@ -49,6 +52,7 @@ export function DashboardScreen(): React.JSX.Element {
   );
   const [source, setSource] = useState<DashboardSource>('LIVE');
   const [serviceConnected, setServiceConnected] = useState<boolean>(false);
+  const [overlayAutoEnabled, setOverlayAutoEnabled] = useState<boolean>(true);
   const [liveSnapshot, setLiveSnapshot] = useState<NativeScreenSnapshot | null>(
     null,
   );
@@ -56,6 +60,13 @@ export function DashboardScreen(): React.JSX.Element {
     SIMULATOR_PRESETS[0].id,
   );
   const [simulateNight, setSimulateNight] = useState<boolean>(false);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const simulateNightRef = useRef(simulateNight);
+  simulateNightRef.current = simulateNight;
+  const overlayAutoRef = useRef(overlayAutoEnabled);
+  overlayAutoRef.current = overlayAutoEnabled;
 
   const syncNativeState = useCallback(async () => {
     if (!isNativeBridgeAvailable()) {
@@ -67,7 +78,12 @@ export function DashboardScreen(): React.JSX.Element {
     ]);
     setServiceConnected(enabled);
     if (last) {
-      setLiveSnapshot(last);
+      const parsed = parseOfferFromTextNodes(last.textNodes, {
+        includePickupDistance: settingsRef.current.includePickupDistance,
+      });
+      if (isOfferCandidate(parsed)) {
+        setLiveSnapshot(last);
+      }
     }
   }, []);
 
@@ -79,8 +95,31 @@ export function DashboardScreen(): React.JSX.Element {
     syncNativeState();
 
     const unsubscribe = subscribeToScreenSnapshots(snapshot => {
-      setLiveSnapshot(snapshot);
       setServiceConnected(true);
+
+      const currentSettings = settingsRef.current;
+      const evalDate = buildEvaluationDate(simulateNightRef.current);
+      const parsed = parseOfferFromTextNodes(snapshot.textNodes, {
+        includePickupDistance: currentSettings.includePickupDistance,
+        detectedAtIso: evalDate.toISOString(),
+        rejectButtonBounds: snapshot.rejectButtonBounds ?? undefined,
+      });
+
+      if (!isOfferCandidate(parsed)) {
+        if (overlayAutoRef.current) {
+          hideNativeOverlay();
+        }
+        return;
+      }
+
+      setLiveSnapshot(snapshot);
+
+      if (overlayAutoRef.current) {
+        const evaluated = evaluateOffer(parsed, currentSettings, {
+          now: evalDate,
+        });
+        showNativeOverlay(buildOverlayPayload(parsed, evaluated, 15000));
+      }
     });
 
     const appStateSub = AppState.addEventListener('change', state => {
@@ -128,6 +167,10 @@ export function DashboardScreen(): React.JSX.Element {
     ? new Date(liveSnapshot.timestampMs).toLocaleTimeString()
     : null;
 
+  const handleTestOverlay = (): void => {
+    showNativeOverlay(buildOverlayPayload(offer, evaluation, 8000));
+  };
+
   return (
     <View style={styles.root}>
       <StatusBar barStyle="light-content" />
@@ -139,7 +182,7 @@ export function DashboardScreen(): React.JSX.Element {
             <Text style={styles.appTitle}>UberFilter · Quilicura</Text>
             <Text style={styles.appSubtitle}>
               {source === 'LIVE'
-                ? 'Modo lectura real (AccessibilityService)'
+                ? 'Modo lectura real + Overlay flotante'
                 : 'Modo simulador local'}
             </Text>
           </View>
@@ -190,6 +233,20 @@ export function DashboardScreen(): React.JSX.Element {
           </TouchableOpacity>
         </View>
 
+        {/* Controles directos del Overlay flotante */}
+        <View style={styles.overlayBar}>
+          <TouchableOpacity
+            style={styles.overlayActionPrimary}
+            onPress={handleTestOverlay}>
+            <Text style={styles.overlayActionText}>Probar Overlay (8s)</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.overlayActionSecondary}
+            onPress={hideNativeOverlay}>
+            <Text style={styles.overlayActionText}>Ocultar</Text>
+          </TouchableOpacity>
+        </View>
+
         {/* Tarjeta Semáforo */}
         <View style={[styles.lightCard, {backgroundColor: theme.cardBg}]}>
           <View style={styles.lightCardHeader}>
@@ -197,18 +254,18 @@ export function DashboardScreen(): React.JSX.Element {
               <Text style={styles.badgeText}>{theme.label}</Text>
             </View>
             <Text style={styles.clockBadge}>
-              {simulateNight ? 'Hora: 22:00 (Noche)' : 'Hora: 15:00 (Día)'}
+              {simulateNight ? 'Forzado: 22:00 (Noche)' : 'Hora real'}
             </Text>
           </View>
 
           <Text style={styles.headline}>
             {source === 'LIVE' && !liveSnapshot
-              ? 'ESPERANDO CAPTURA'
+              ? 'ESPERANDO OFERTA'
               : evaluation.displayHeadline}
           </Text>
           <Text style={styles.subline}>
             {source === 'LIVE' && !liveSnapshot
-              ? 'Abre Google Keep con una oferta o Uber Driver y vuelve aquí'
+              ? 'Abre Uber Driver o Google Keep con una oferta para ver el overlay flotante'
               : evaluation.displaySubline}
           </Text>
 
@@ -229,7 +286,7 @@ export function DashboardScreen(): React.JSX.Element {
           </Text>
           {source === 'LIVE' && liveSnapshot && (
             <Text style={styles.sourceMeta}>
-              Fuente: {liveSnapshot.packageName} · {liveCapturedAt} (
+              Última oferta: {liveSnapshot.packageName} · {liveCapturedAt} (
               {liveSnapshot.textNodes.length} nodos)
             </Text>
           )}
@@ -241,7 +298,7 @@ export function DashboardScreen(): React.JSX.Element {
           )}
         </View>
 
-        {/* Selector de Tarjetas Simuladas (solo visible en modo Simulador) */}
+        {/* Selector de Tarjetas Simuladas */}
         {source === 'SIMULATOR' && (
           <>
             <Text style={styles.sectionTitle}>Simular tarjeta Uber</Text>
@@ -274,6 +331,26 @@ export function DashboardScreen(): React.JSX.Element {
         {/* Controles rápidos de reglas */}
         <Text style={styles.sectionTitle}>Ajustes rápidos en vivo</Text>
         <View style={styles.panel}>
+          <View style={styles.row}>
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowLabel}>Overlay flotante automático</Text>
+              <Text style={styles.rowHint}>
+                Muestra el semáforo encima de Uber Driver y Keep
+              </Text>
+            </View>
+            <Switch
+              value={overlayAutoEnabled}
+              onValueChange={val => {
+                setOverlayAutoEnabled(val);
+                if (!val) {
+                  hideNativeOverlay();
+                }
+              }}
+            />
+          </View>
+
+          <View style={styles.divider} />
+
           <View style={styles.row}>
             <View>
               <Text style={styles.rowLabel}>Tarifa mínima ($/km)</Text>
@@ -451,7 +528,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#1E293B',
     borderRadius: 12,
     padding: 4,
-    marginBottom: 14,
+    marginBottom: 10,
   },
   modeBtn: {
     flex: 1,
@@ -469,6 +546,30 @@ const styles = StyleSheet.create({
   },
   modeBtnTextActive: {
     color: '#FFFFFF',
+  },
+  overlayBar: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  overlayActionPrimary: {
+    flex: 2,
+    backgroundColor: '#0284C7',
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  overlayActionSecondary: {
+    flex: 1,
+    backgroundColor: '#334155',
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  overlayActionText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 13,
   },
   lightCard: {
     borderRadius: 16,
