@@ -1,0 +1,26 @@
+{
+  "type": "FeatureCollection",
+  "exclude_streets": [
+    "americo vespucio",
+    "americo vespucio norte",
+    "ruta 5",
+    "ruta 5 norte",
+    "manuel antonio matta",
+    "bernardo o higgins"
+  ],
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "zona_azul_1",
+        "name": "Zona Azul 1",
+        "commune": "quilicura",
+        "keywords": []
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[-70.735756,-33.372299],[-70.734999,-33.390099],[-70.718435,-33.390754],[-70.710203,-33.376774],[-70.709699,-33.373291],[-70.712111,-33.374101],[-70.713354,-33.37513],[-70.735756,-33.372299]]]
+      }
+    }
+  ]
+}

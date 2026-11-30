@@ -117,4 +117,29 @@ describe('OverlayMapper', () => {
     expect(payload.light).toBe('GREEN');
     expect(payload.autoRejectDelaySec).toBe(0);
   });
+
+  it('bloquea overlay en pantallas de Inicio y Ganancias de Uber aunque tengan montos CLP', () => {
+    const nodes = ['Inicio', 'Ganancias', 'CLP 15,200', 'HOY', 'Conectarse'];
+    const offer = parseOfferFromTextNodes(nodes, {includePickupDistance: true});
+
+    expect(offer.priceClp).toBe(15200);
+    expect(
+      isOfferCandidate(offer, {
+        packageName: 'com.ubercab.driver',
+        textNodes: nodes,
+      }),
+    ).toBe(false);
+  });
+
+  it('permite overlay en tarjeta real de Uber aunque falte distancia si está el botón Aceptar', () => {
+    const nodes = ['UberX', 'CLP3,308', 'Pago con tarjeta', 'Aceptar'];
+    const offer = parseOfferFromTextNodes(nodes, {includePickupDistance: true});
+
+    expect(
+      isOfferCandidate(offer, {
+        packageName: 'com.ubercab.driver',
+        textNodes: nodes,
+      }),
+    ).toBe(true);
+  });
 });

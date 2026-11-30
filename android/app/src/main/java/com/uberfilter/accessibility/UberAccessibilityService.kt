@@ -15,7 +15,7 @@ class UberAccessibilityService : AccessibilityService() {
   companion object {
     private const val TAG = "UberAccessibility"
     private const val UBER_PACKAGE = "com.ubercab.driver"
-    private const val MIN_CONTENT_INTERVAL_MS = 200L
+    private const val MIN_CONTENT_INTERVAL_MS = 400L
     private const val MAX_TREE_DEPTH = 30
     private const val MAX_TEXT_NODES = 120
 

@@ -391,6 +391,7 @@ class OverlayBannerController(
     when (light.uppercase()) {
       "GREEN" -> Color.parseColor("#15803D") to Color.parseColor("#166534")
       "YELLOW" -> Color.parseColor("#A16207") to Color.parseColor("#854D0E")
+      "BLUE" -> Color.parseColor("#1D4ED8") to Color.parseColor("#1E3A8A")
       "RED" -> Color.parseColor("#B91C1C") to Color.parseColor("#991B1B")
       else -> Color.parseColor("#334155") to Color.parseColor("#1E293B")
     }

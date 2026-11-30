@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   AppState,
   ScrollView,
@@ -9,27 +9,24 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import {
-  HydratableStorage,
-  InMemoryStorage,
-  SETTINGS_STORAGE_KEY,
-  SettingsStore,
-} from '../data/settingsStore';
-import {buildOverlayPayload, isOfferCandidate} from '../domain/OverlayMapper';
+import {buildOverlayPayload} from '../domain/OverlayMapper';
 import {parseOfferFromTextNodes} from '../domain/parser/OfferParser';
-import {evaluateOffer} from '../domain/RulesEngine';
-import {AppSettings, TrafficLight} from '../domain/types';
+import {getRedZonesSummary} from '../domain/rules/RedZoneRule';
 import {
-  createNativeStorageDriver,
-  getLastScreenSnapshot,
-  hideNativeOverlay,
-  isAccessibilityServiceEnabled,
-  isNativeBridgeAvailable,
-  NativeScreenSnapshot,
+  computeBlueZoneMinRate,
+  getBlueZonesSummary,
+} from '../domain/rules/BlueZoneRule';
+import {evaluateOffer} from '../domain/RulesEngine';
+import {TrafficLight} from '../domain/types';
+import {
   openAccessibilitySettings,
   showNativeOverlay,
-  subscribeToScreenSnapshots,
 } from '../native/AccessibilityBridge';
+import {
+  buildEvaluationDate,
+  offerPipeline,
+  PipelineState,
+} from '../runtime/OfferPipeline';
 import {SIMULATOR_PRESETS} from './OfferSimulatorPresets';
 
 type DashboardSource = 'LIVE' | 'SIMULATOR';
@@ -40,132 +37,28 @@ const LIGHT_THEME: Record<
 > = {
   GREEN: {cardBg: '#15803D', badgeBg: '#166534', label: 'VERDE'},
   YELLOW: {cardBg: '#A16207', badgeBg: '#854D0E', label: 'AMARILLO'},
+  BLUE: {cardBg: '#1D4ED8', badgeBg: '#1E3A8A', label: 'AZUL'},
   RED: {cardBg: '#B91C1C', badgeBg: '#991B1B', label: 'ROJO'},
   UNKNOWN: {cardBg: '#334155', badgeBg: '#1E293B', label: 'REVISAR'},
 };
 
-function buildEvaluationDate(forceNight: boolean): Date {
-  if (forceNight) {
-    return new Date(2026, 10, 28, 22, 0, 0);
-  }
-  return new Date();
-}
-
 export function DashboardScreen(): React.JSX.Element {
-  const storageRef = useRef<HydratableStorage | InMemoryStorage | null>(null);
-  const storeRef = useRef<SettingsStore | null>(null);
-
-  if (!storeRef.current) {
-    const nativeDriver = createNativeStorageDriver();
-    const storage = nativeDriver
-      ? new HydratableStorage(nativeDriver)
-      : new InMemoryStorage();
-    storageRef.current = storage;
-    storeRef.current = new SettingsStore(storage);
-  }
-
-  const [settings, setSettings] = useState<AppSettings>(() =>
-    storeRef.current!.getAll(),
+  const [pipelineState, setPipelineState] = useState<PipelineState>(() =>
+    offerPipeline.getState(),
   );
   const [source, setSource] = useState<DashboardSource>('LIVE');
-  const [serviceConnected, setServiceConnected] = useState<boolean>(false);
-  const [liveSnapshot, setLiveSnapshot] = useState<NativeScreenSnapshot | null>(
-    null,
-  );
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
     SIMULATOR_PRESETS[0].id,
   );
-  const [simulateNight, setSimulateNight] = useState<boolean>(false);
-
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const simulateNightRef = useRef(simulateNight);
-  simulateNightRef.current = simulateNight;
 
   useEffect(() => {
-    const storage = storageRef.current;
-    if (!(storage instanceof HydratableStorage)) {
-      return;
-    }
-
-    let active = true;
-    storage
-      .hydrate([SETTINGS_STORAGE_KEY])
-      .then(() => {
-        if (active && storeRef.current) {
-          setSettings(storeRef.current.getAll());
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const syncNativeState = useCallback(async () => {
-    if (!isNativeBridgeAvailable()) {
-      return;
-    }
-    const [enabled, last] = await Promise.all([
-      isAccessibilityServiceEnabled(),
-      getLastScreenSnapshot(),
-    ]);
-    setServiceConnected(enabled);
-    if (last) {
-      const parsed = parseOfferFromTextNodes(last.textNodes, {
-        includePickupDistance: settingsRef.current.includePickupDistance,
-      });
-      if (isOfferCandidate(parsed)) {
-        setLiveSnapshot(last);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!isNativeBridgeAvailable()) {
-      return;
-    }
-
-    syncNativeState();
-
-    const unsubscribe = subscribeToScreenSnapshots(snapshot => {
-      setServiceConnected(true);
-
-      const currentSettings = settingsRef.current;
-      const evalDate = buildEvaluationDate(simulateNightRef.current);
-      const parsed = parseOfferFromTextNodes(snapshot.textNodes, {
-        includePickupDistance: currentSettings.includePickupDistance,
-        detectedAtIso: evalDate.toISOString(),
-        rejectButtonBounds: snapshot.rejectButtonBounds ?? undefined,
-      });
-
-      if (!isOfferCandidate(parsed)) {
-        if (currentSettings.overlayEnabled) {
-          hideNativeOverlay();
-        }
-        return;
-      }
-
-      setLiveSnapshot(snapshot);
-
-      if (currentSettings.overlayEnabled) {
-        const evaluated = evaluateOffer(parsed, currentSettings, {
-          now: evalDate,
-        });
-        showNativeOverlay(
-          buildOverlayPayload(parsed, evaluated, {
-            autoHideMs: 15000,
-            dryRun: currentSettings.dryRunMode,
-            targetPackage: snapshot.packageName,
-          }),
-        );
-      }
-    });
+    offerPipeline.start();
+    setPipelineState(offerPipeline.getState());
+    const unsubscribe = offerPipeline.subscribe(setPipelineState);
 
     const appStateSub = AppState.addEventListener('change', state => {
       if (state === 'active') {
-        syncNativeState();
+        void offerPipeline.syncNativeState();
       }
     });
 
@@ -173,19 +66,13 @@ export function DashboardScreen(): React.JSX.Element {
       unsubscribe();
       appStateSub.remove();
     };
-  }, [syncNativeState]);
+  }, []);
 
-  const updateSettings = (partial: Partial<AppSettings>): void => {
-    const next = storeRef.current!.update(partial);
-    setSettings(next);
-  };
+  const {settings, serviceConnected, liveSnapshot, simulateNight} =
+    pipelineState;
 
-  const handleResetSettings = (): void => {
-    const defaults = storeRef.current!.reset();
-    setSettings(defaults);
-    setSimulateNight(false);
-    hideNativeOverlay();
-  };
+  const redZonesSummary = useMemo(() => getRedZonesSummary(), []);
+  const blueZonesSummary = useMemo(() => getBlueZonesSummary(), []);
 
   const selectedPreset =
     SIMULATOR_PRESETS.find(item => item.id === selectedPresetId) ??
@@ -216,7 +103,7 @@ export function DashboardScreen(): React.JSX.Element {
     : null;
 
   const handleTestOverlay = (): void => {
-    showNativeOverlay(
+    void showNativeOverlay(
       buildOverlayPayload(
         {...offer, offerHash: `${offer.offerHash}_test_${Date.now()}`},
         evaluation,
@@ -243,7 +130,7 @@ export function DashboardScreen(): React.JSX.Element {
             <Text style={styles.appTitle}>UberFilter · Quilicura</Text>
             <Text style={styles.appSubtitle}>
               {source === 'LIVE'
-                ? 'Modo lectura real + Overlay + Auto-Rechazo'
+                ? 'Overlay + Auto-Rechazo + Zonas Rojas'
                 : 'Modo simulador local'}
             </Text>
           </View>
@@ -259,7 +146,6 @@ export function DashboardScreen(): React.JSX.Element {
           </TouchableOpacity>
         </View>
 
-        {/* Selector de fuente */}
         <View style={styles.modeSwitchRow}>
           <TouchableOpacity
             style={[
@@ -268,7 +154,7 @@ export function DashboardScreen(): React.JSX.Element {
             ]}
             onPress={() => {
               setSource('LIVE');
-              syncNativeState();
+              void offerPipeline.syncNativeState();
             }}>
             <Text
               style={[
@@ -294,7 +180,6 @@ export function DashboardScreen(): React.JSX.Element {
           </TouchableOpacity>
         </View>
 
-        {/* Controles directos del Overlay flotante */}
         <View style={styles.overlayBar}>
           <TouchableOpacity
             style={styles.overlayActionPrimary}
@@ -303,12 +188,11 @@ export function DashboardScreen(): React.JSX.Element {
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.overlayActionSecondary}
-            onPress={hideNativeOverlay}>
+            onPress={() => offerPipeline.hideOverlay()}>
             <Text style={styles.overlayActionText}>Ocultar</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Tarjeta Semáforo */}
         <View style={[styles.lightCard, {backgroundColor: theme.cardBg}]}>
           <View style={styles.lightCardHeader}>
             <View style={[styles.badge, {backgroundColor: theme.badgeBg}]}>
@@ -359,7 +243,6 @@ export function DashboardScreen(): React.JSX.Element {
           )}
         </View>
 
-        {/* Selector de Tarjetas Simuladas */}
         {source === 'SIMULATOR' && (
           <>
             <Text style={styles.sectionTitle}>Simular tarjeta Uber</Text>
@@ -389,7 +272,6 @@ export function DashboardScreen(): React.JSX.Element {
           </>
         )}
 
-        {/* Bloque Auto-Rechazo (CU-04) */}
         <Text style={styles.sectionTitle}>Auto-Rechazo (CU-04)</Text>
         <View style={styles.panel}>
           <View style={styles.row}>
@@ -401,7 +283,9 @@ export function DashboardScreen(): React.JSX.Element {
             </View>
             <Switch
               value={settings.autoRejectEnabled}
-              onValueChange={val => updateSettings({autoRejectEnabled: val})}
+              onValueChange={val =>
+                offerPipeline.updateSettings({autoRejectEnabled: val})
+              }
             />
           </View>
 
@@ -418,7 +302,9 @@ export function DashboardScreen(): React.JSX.Element {
             </View>
             <Switch
               value={settings.dryRunMode}
-              onValueChange={val => updateSettings({dryRunMode: val})}
+              onValueChange={val =>
+                offerPipeline.updateSettings({dryRunMode: val})
+              }
             />
           </View>
 
@@ -428,7 +314,7 @@ export function DashboardScreen(): React.JSX.Element {
             <View>
               <Text style={styles.rowLabel}>Espera en ROJO (seg)</Text>
               <Text style={styles.rowHint}>
-                Amarillo:{' '}
+                Amarillo / Azul:{' '}
                 {settings.enableYellowAutoReject
                   ? `${yellowDelaySec}s (${settings.yellowTimerMultiplier}x)`
                   : 'Sin auto-rechazo'}
@@ -438,7 +324,7 @@ export function DashboardScreen(): React.JSX.Element {
               <TouchableOpacity
                 style={styles.stepBtn}
                 onPress={() =>
-                  updateSettings({
+                  offerPipeline.updateSettings({
                     redAutoRejectSeconds: Math.max(
                       2,
                       settings.redAutoRejectSeconds - 1,
@@ -453,7 +339,7 @@ export function DashboardScreen(): React.JSX.Element {
               <TouchableOpacity
                 style={styles.stepBtn}
                 onPress={() =>
-                  updateSettings({
+                  offerPipeline.updateSettings({
                     redAutoRejectSeconds: Math.min(
                       12,
                       settings.redAutoRejectSeconds + 1,
@@ -469,7 +355,7 @@ export function DashboardScreen(): React.JSX.Element {
 
           <View style={styles.row}>
             <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Auto-rechazar también AMARILLO</Text>
+              <Text style={styles.rowLabel}>Auto-rechazar AMARILLO y AZUL</Text>
               <Text style={styles.rowHint}>
                 Da {yellowDelaySec}s antes de rechazar tarifa casi mínima
               </Text>
@@ -477,13 +363,12 @@ export function DashboardScreen(): React.JSX.Element {
             <Switch
               value={settings.enableYellowAutoReject}
               onValueChange={val =>
-                updateSettings({enableYellowAutoReject: val})
+                offerPipeline.updateSettings({enableYellowAutoReject: val})
               }
             />
           </View>
         </View>
 
-        {/* Controles rápidos de reglas */}
         <Text style={styles.sectionTitle}>Reglas guardadas en dispositivo</Text>
         <View style={styles.panel}>
           <View style={styles.row}>
@@ -495,13 +380,90 @@ export function DashboardScreen(): React.JSX.Element {
             </View>
             <Switch
               value={settings.overlayEnabled}
-              onValueChange={val => {
-                updateSettings({overlayEnabled: val});
-                if (!val) {
-                  hideNativeOverlay();
-                }
-              }}
+              onValueChange={val =>
+                offerPipeline.updateSettings({overlayEnabled: val})
+              }
             />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowLabel}>Bloquear Zonas Rojas (CU-02)</Text>
+              <Text style={styles.rowHint}>
+                {redZonesSummary.zoneCount} sectores ·{' '}
+                {redZonesSummary.streetCount} calles interiores cargadas
+              </Text>
+            </View>
+            <Switch
+              value={settings.redZonesEnabled}
+              onValueChange={val =>
+                offerPipeline.updateSettings({redZonesEnabled: val})
+              }
+            />
+          </View>
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowLabel}>Zonas Azules (recargo tarifa)</Text>
+              <Text style={styles.rowHint}>
+                {blueZonesSummary.zoneCount} sector(es) ·{' '}
+                {blueZonesSummary.streetCount} calles interiores cargadas
+              </Text>
+            </View>
+            <Switch
+              value={settings.blueZonesEnabled}
+              onValueChange={val =>
+                offerPipeline.updateSettings({blueZonesEnabled: val})
+              }
+            />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.row}>
+            <View style={styles.rowTextWrap}>
+              <Text style={styles.rowLabel}>Recargo Zona Azul (%)</Text>
+              <Text style={styles.rowHint}>
+                Verde desde $
+                {computeBlueZoneMinRate(
+                  settings.minRateClpPerKm,
+                  settings.blueZoneSurchargePercent,
+                )}
+                /km (+{settings.blueZoneSurchargePercent}%)
+              </Text>
+            </View>
+            <View style={styles.stepper}>
+              <TouchableOpacity
+                style={styles.stepBtn}
+                onPress={() =>
+                  offerPipeline.updateSettings({
+                    blueZoneSurchargePercent: Math.max(
+                      10,
+                      settings.blueZoneSurchargePercent - 5,
+                    ),
+                  })
+                }>
+                <Text style={styles.stepBtnText}>-5%</Text>
+              </TouchableOpacity>
+              <Text style={styles.stepValue}>
+                +{settings.blueZoneSurchargePercent}%
+              </Text>
+              <TouchableOpacity
+                style={styles.stepBtn}
+                onPress={() =>
+                  offerPipeline.updateSettings({
+                    blueZoneSurchargePercent: Math.min(
+                      200,
+                      settings.blueZoneSurchargePercent + 5,
+                    ),
+                  })
+                }>
+                <Text style={styles.stepBtnText}>+5%</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           <View style={styles.divider} />
@@ -523,7 +485,7 @@ export function DashboardScreen(): React.JSX.Element {
               <TouchableOpacity
                 style={styles.stepBtn}
                 onPress={() =>
-                  updateSettings({
+                  offerPipeline.updateSettings({
                     minRateClpPerKm: Math.max(
                       200,
                       settings.minRateClpPerKm - 50,
@@ -536,7 +498,7 @@ export function DashboardScreen(): React.JSX.Element {
               <TouchableOpacity
                 style={styles.stepBtn}
                 onPress={() =>
-                  updateSettings({
+                  offerPipeline.updateSettings({
                     minRateClpPerKm: settings.minRateClpPerKm + 50,
                   })
                 }>
@@ -557,7 +519,10 @@ export function DashboardScreen(): React.JSX.Element {
                 {settings.cashRejectEndTime} (solo prueba)
               </Text>
             </View>
-            <Switch value={simulateNight} onValueChange={setSimulateNight} />
+            <Switch
+              value={simulateNight}
+              onValueChange={val => offerPipeline.setSimulateNight(val)}
+            />
           </View>
 
           <View style={styles.divider} />
@@ -574,7 +539,7 @@ export function DashboardScreen(): React.JSX.Element {
             <Switch
               value={settings.workZoneMode === 'DESTINATION_ONLY'}
               onValueChange={val =>
-                updateSettings({
+                offerPipeline.updateSettings({
                   workZoneMode: val ? 'DESTINATION_ONLY' : 'BOTH_INSIDE',
                 })
               }
@@ -594,7 +559,7 @@ export function DashboardScreen(): React.JSX.Element {
             <Switch
               value={settings.includePickupDistance}
               onValueChange={val =>
-                updateSettings({includePickupDistance: val})
+                offerPipeline.updateSettings({includePickupDistance: val})
               }
             />
           </View>
@@ -603,12 +568,11 @@ export function DashboardScreen(): React.JSX.Element {
 
           <TouchableOpacity
             style={styles.resetBtn}
-            onPress={handleResetSettings}>
+            onPress={() => offerPipeline.resetSettings()}>
             <Text style={styles.resetBtnText}>Restaurar valores por defecto</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Inspector de lectura */}
         <View style={styles.debugBox}>
           <Text style={styles.debugTitle}>Lectura del OfferParser</Text>
           <Text style={styles.debugLine}>

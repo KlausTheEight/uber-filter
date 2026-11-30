@@ -1,0 +1,154 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "parinacota_sur",
+        "name": "Parinacota Sur",
+        "commune": "quilicura",
+        "keywords": [
+          "parinacota",
+          "poblacion parinacota"
+        ]
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -70.752834,
+              -33.364172
+            ],
+            [
+              -70.755452,
+              -33.366358
+            ],
+            [
+              -70.750161,
+              -33.367556
+            ],
+            [
+              -70.749576,
+              -33.3648
+            ],
+            [
+              -70.752834,
+              -33.364172
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "parinacota_norte",
+        "name": "Parinacota Norte",
+        "commune": "quilicura",
+        "keywords": [
+          "parinacota",
+          "poblacion parinacota"
+        ]
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -70.753999,
+              -33.362271
+            ],
+            [
+              -70.75766,
+              -33.364528
+            ],
+            [
+              -70.755711,
+              -33.366476
+            ],
+            [
+              -70.753143,
+              -33.36435
+            ],
+            [
+              -70.753097,
+              -33.364159
+            ],
+            [
+              -70.753166,
+              -33.36393
+            ],
+            [
+              -70.753519,
+              -33.363263
+            ],
+            [
+              -70.753999,
+              -33.362271
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "sector_oriente_3",
+        "name": "Zona Roja 3",
+        "commune": "quilicura",
+        "keywords": []
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              -70.745439,
+              -33.365562
+            ],
+            [
+              -70.747106,
+              -33.36521
+            ],
+            [
+              -70.74754,
+              -33.366669
+            ],
+            [
+              -70.747837,
+              -33.368061
+            ],
+            [
+              -70.746444,
+              -33.368385
+            ],
+            [
+              -70.740621,
+              -33.369701
+            ],
+            [
+              -70.740016,
+              -33.368051
+            ],
+            [
+              -70.74021,
+              -33.366411
+            ],
+            [
+              -70.745439,
+              -33.365562
+            ]
+          ]
+        ]
+      }
+    }
+  ],
+  "exclude_streets": [
+    "manuel antonio matta",
+    "san luis",
+    "las violetas",
+    "antonio varas",
+    "juan francisco gonzalez"
+  ]
+}

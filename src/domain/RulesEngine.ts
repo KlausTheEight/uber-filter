@@ -1,5 +1,19 @@
-import {CompiledPolygonZone, GeoPoint, QUILICURA_WORK_ZONE} from './geo/PolygonEvaluator';
+import {
+  CompiledPolygonZone,
+  GeoPoint,
+  QUILICURA_WORK_ZONE,
+} from './geo/PolygonEvaluator';
+import {
+  BlueZoneConfig,
+  computeBlueZoneMinRate,
+  evaluateBlueZoneRule,
+} from './rules/BlueZoneRule';
 import {evaluateCashScheduleRule} from './rules/CashScheduleRule';
+import {
+  evaluateRedZoneRule,
+  RedZoneConfig,
+  RedZoneReasonCode,
+} from './rules/RedZoneRule';
 import {evaluateTariffTrafficLight} from './rules/TariffTrafficLightRule';
 import {evaluateWorkZoneRule} from './rules/WorkZoneRule';
 import {
@@ -13,14 +27,11 @@ import {
 export interface EvaluationContext {
   now?: Date;
   workZone?: CompiledPolygonZone;
+  redZones?: RedZoneConfig[];
+  blueZones?: BlueZoneConfig[];
   originPoint?: GeoPoint | null;
   destinationPoint?: GeoPoint | null;
-  /** Hook para CU-02 (Zonas Rojas en Sprint 2) */
-  redZoneReason?:
-    | 'RED_ZONE_ORIGIN'
-    | 'RED_ZONE_DESTINATION'
-    | 'RED_ZONE_BOTH'
-    | null;
+  redZoneReason?: RedZoneReasonCode | null;
 }
 
 function formatClp(amount: number): string {
@@ -44,7 +55,10 @@ function computeAutoRejectDelay(
     return settings.redAutoRejectSeconds;
   }
 
-  if (light === 'YELLOW' && settings.enableYellowAutoReject) {
+  if (
+    (light === 'YELLOW' || light === 'BLUE') &&
+    settings.enableYellowAutoReject
+  ) {
     return settings.redAutoRejectSeconds * settings.yellowTimerMultiplier;
   }
 
@@ -58,6 +72,12 @@ function buildDisplayCopy(
   offer: ParsedOffer,
   settings: AppSettings,
   zoneName: string,
+  redZoneLabel: string | null,
+  blueZoneDetail: {
+    label: string;
+    scope: string;
+    minRequiredRate: number;
+  } | null,
 ): {displayHeadline: string; displaySubline: string} {
   const rateText = formatRate(rateClpPerKm);
   const kmText = offer.totalKm !== null ? `${offer.totalKm} km` : 'km n/d';
@@ -69,11 +89,19 @@ function buildDisplayCopy(
         displaySubline: `Horario restringido · ${rateText}`,
       };
     case 'RED_ZONE_ORIGIN':
+      return {
+        displayHeadline: 'RECHAZAR · ZONA ROJA',
+        displaySubline: `${redZoneLabel ?? 'Sector restringido'} (Origen) · ${rateText}`,
+      };
     case 'RED_ZONE_DESTINATION':
+      return {
+        displayHeadline: 'RECHAZAR · ZONA ROJA',
+        displaySubline: `${redZoneLabel ?? 'Sector restringido'} (Destino) · ${rateText}`,
+      };
     case 'RED_ZONE_BOTH':
       return {
         displayHeadline: 'RECHAZAR · ZONA ROJA',
-        displaySubline: `Sector restringido · ${rateText}`,
+        displaySubline: `${redZoneLabel ?? 'Sector restringido'} (Origen y Destino) · ${rateText}`,
       };
     case 'OUT_OF_WORK_ZONE':
       return {
@@ -84,6 +112,11 @@ function buildDisplayCopy(
       return {
         displayHeadline: `${rateText} · TARIFA BAJA`,
         displaySubline: `Mínimo ${formatClp(settings.minRateClpPerKm)}/km · ${kmText}`,
+      };
+    case 'BLUE_ZONE_LOW_RATE':
+      return {
+        displayHeadline: `${rateText} · ZONA AZUL`,
+        displaySubline: `${blueZoneDetail?.label ?? 'Zona Azul'} (${blueZoneDetail?.scope ?? 'Sector'}) · Mín ${formatClp(blueZoneDetail?.minRequiredRate ?? settings.minRateClpPerKm)}/km`,
       };
     case 'NEAR_MIN_RATE':
       return {
@@ -102,6 +135,12 @@ function buildDisplayCopy(
       };
     case 'OK':
     default:
+      if (blueZoneDetail) {
+        return {
+          displayHeadline: `${rateText} · ACEPTAR`,
+          displaySubline: `${blueZoneDetail.label} OK (+${settings.blueZoneSurchargePercent}%) · ${kmText}`,
+        };
+      }
       return {
         displayHeadline: `${rateText} · ${light === 'GREEN' ? 'ACEPTAR' : 'REVISAR'}`,
         displaySubline: `${zoneName} OK · ${kmText}`,
@@ -120,10 +159,19 @@ export function evaluateOffer(
   // P1: Efectivo por horario (CU-05)
   const cashEval = evaluateCashScheduleRule(offer, settings, now);
 
-  // P2: Zonas Rojas (CU-02 — hook preparado para Sprint 2)
-  const redZoneReason = settings.redZonesEnabled
-    ? context.redZoneReason ?? null
+  // P2: Zonas Rojas (CU-02)
+  const redZoneEval = evaluateRedZoneRule(offer, settings, {
+    redZones: context.redZones,
+    originPoint: context.originPoint,
+    destinationPoint: context.destinationPoint,
+  });
+  const redZoneReason: RedZoneReasonCode | null = settings.redZonesEnabled
+    ? context.redZoneReason ?? redZoneEval.reason
     : null;
+  const redZoneLabel =
+    redZoneEval.destinationMatch?.zoneName ??
+    redZoneEval.originMatch?.zoneName ??
+    null;
 
   // P3: Zona de trabajo (CU-01)
   const workZoneEval = evaluateWorkZoneRule(offer, settings, {
@@ -132,10 +180,34 @@ export function evaluateOffer(
     destinationPoint: context.destinationPoint,
   });
 
-  // P4: Semáforo tarifario (CU-03)
+  // P4: Semáforo tarifario (CU-03) + Zonas Azules (recargo sobre tarifa mínima)
   const tariffEval = evaluateTariffTrafficLight(offer, settings);
+  const blueZoneEval = evaluateBlueZoneRule(offer, settings, {
+    blueZones: context.blueZones,
+    originPoint: context.originPoint,
+    destinationPoint: context.destinationPoint,
+  });
 
-  // Recolectar razones activas en orden estricto de prioridad
+  const blueMinRate = computeBlueZoneMinRate(
+    settings.minRateClpPerKm,
+    settings.blueZoneSurchargePercent,
+  );
+  const blueZoneDetail =
+    blueZoneEval.matched && blueZoneEval.zoneName && blueZoneEval.scopeLabel
+      ? {
+          label: blueZoneEval.zoneName,
+          scope: blueZoneEval.scopeLabel,
+          minRequiredRate: blueMinRate,
+        }
+      : null;
+
+  const isBlueZoneBelowSurcharge =
+    blueZoneEval.matched &&
+    tariffEval.light !== 'RED' &&
+    tariffEval.light !== 'UNKNOWN' &&
+    tariffEval.rateClpPerKm !== null &&
+    tariffEval.rateClpPerKm < blueMinRate;
+
   const redReasons: RuleReasonCode[] = [];
   const warningReasons: RuleReasonCode[] = [];
 
@@ -155,6 +227,8 @@ export function evaluateOffer(
     redReasons.push(tariffEval.reason);
   } else if (tariffEval.light === 'UNKNOWN') {
     warningReasons.push('PARSE_ERROR');
+  } else if (isBlueZoneBelowSurcharge) {
+    warningReasons.push('BLUE_ZONE_LOW_RATE');
   } else if (tariffEval.light === 'YELLOW') {
     warningReasons.push('NEAR_MIN_RATE');
   }
@@ -171,6 +245,9 @@ export function evaluateOffer(
   } else if (workZoneEval.status === 'UNKNOWN') {
     light = 'UNKNOWN';
     primaryReason = 'UNKNOWN_LOCATION';
+  } else if (isBlueZoneBelowSurcharge) {
+    light = 'BLUE';
+    primaryReason = 'BLUE_ZONE_LOW_RATE';
   } else if (tariffEval.light === 'YELLOW') {
     light = 'YELLOW';
     primaryReason = 'NEAR_MIN_RATE';
@@ -191,6 +268,8 @@ export function evaluateOffer(
     offer,
     settings,
     workZone.name,
+    redZoneLabel,
+    blueZoneDetail,
   );
 
   return {

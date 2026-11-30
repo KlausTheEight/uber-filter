@@ -1,4 +1,4 @@
-import {EvaluationResult, ParsedOffer, TrafficLight} from './types';
+import {EvaluationResult, ParsedOffer, ScreenBounds, TrafficLight} from './types';
 
 export interface OverlayDisplayPayload {
   offerHash: string;
@@ -19,20 +19,69 @@ export interface BuildOverlayOptions {
   targetPackage?: string;
 }
 
+export interface OfferCandidateContext {
+  packageName?: string;
+  textNodes?: string[];
+  rejectButtonBounds?: ScreenBounds | null;
+}
+
+const UBER_DRIVER_PACKAGE = 'com.ubercab.driver';
+
+const OFFER_ANCHOR_EXACT = new Set([
+  'aceptar',
+  'me interesa',
+  'accept',
+  'match',
+]);
+
+const OFFER_ANCHOR_REGEX =
+  /\/\s*km\s*est\.?|radar de solicitud de viaje/i;
+
 const BADGE_LABELS: Record<TrafficLight, string> = {
   GREEN: 'UBERFILTER · VERDE',
   YELLOW: 'UBERFILTER · AMARILLO',
+  BLUE: 'UBERFILTER · AZUL',
   RED: 'UBERFILTER · ROJO',
   UNKNOWN: 'UBERFILTER · REVISAR',
 };
 
+function hasUberOfferAnchor(
+  textNodes: string[] | undefined,
+  rejectButtonBounds: ScreenBounds | null | undefined,
+): boolean {
+  if (rejectButtonBounds != null) {
+    return true;
+  }
+  if (!textNodes || textNodes.length === 0) {
+    return false;
+  }
+  return textNodes.some(raw => {
+    const trimmed = raw.trim();
+    return (
+      OFFER_ANCHOR_EXACT.has(trimmed.toLowerCase()) ||
+      OFFER_ANCHOR_REGEX.test(trimmed)
+    );
+  });
+}
+
 /**
- * Evita disparar el overlay en pantallas sin oferta (ej. mapa libre de Uber o lista de notas).
+ * Evita disparar el overlay en pantallas de navegación de Uber (Inicio, Ganancias, Mapa)
+ * o notas sin estructura de viaje en Keep.
  */
 export function isOfferCandidate(
   offer: Pick<ParsedOffer, 'priceClp' | 'totalKm'>,
+  context: OfferCandidateContext = {},
 ): boolean {
-  return offer.priceClp !== null || offer.totalKm !== null;
+  if (context.packageName === UBER_DRIVER_PACKAGE) {
+    const hasAnchor = hasUberOfferAnchor(
+      context.textNodes,
+      context.rejectButtonBounds,
+    );
+    return hasAnchor && (offer.priceClp !== null || offer.totalKm !== null);
+  }
+
+  // En notas de prueba (Google Keep) o sin paquete, exige precio Y distancia
+  return offer.priceClp !== null && offer.totalKm !== null;
 }
 
 export function buildOverlayPayload(
@@ -61,6 +110,6 @@ export function buildOverlayPayload(
     autoHideMs: effectiveAutoHideMs,
     autoRejectDelaySec,
     dryRun: options.dryRun ?? true,
-    targetPackage: options.targetPackage ?? 'com.ubercab.driver',
+    targetPackage: options.targetPackage ?? UBER_DRIVER_PACKAGE,
   };
 }

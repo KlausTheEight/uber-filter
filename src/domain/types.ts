@@ -12,6 +12,8 @@ export interface AppSettings {
 
   // CU-02: Zonas Rojas
   redZonesEnabled: boolean;
+  blueZonesEnabled: boolean;
+  blueZoneSurchargePercent: number;
 
   // CU-03: Semáforo Tarifario
   minRateClpPerKm: number;
@@ -38,7 +40,7 @@ export interface AppSettings {
   alarmVolumePercent: number;
 }
 
-export type TrafficLight = 'GREEN' | 'YELLOW' | 'RED' | 'UNKNOWN';
+export type TrafficLight = 'GREEN' | 'YELLOW' | 'BLUE' | 'RED' | 'UNKNOWN';
 
 export type RuleReasonCode =
   | 'OK'
@@ -49,7 +51,7 @@ export type RuleReasonCode =
   | 'OUT_OF_WORK_ZONE'
   | 'UNKNOWN_LOCATION'
   | 'LOW_RATE_PER_KM'
-  | 'NEAR_MIN_RATE'
+  | 'BLUE_ZONE_LOW_RATE' | 'NEAR_MIN_RATE'
   | 'PARSE_ERROR';
 
 export interface ScreenBounds {

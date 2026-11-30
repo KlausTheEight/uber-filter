@@ -11,6 +11,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   workZoneBufferMeters: 150,
 
   redZonesEnabled: true,
+  blueZonesEnabled: true,
+  blueZoneSurchargePercent: 75,
 
   minRateClpPerKm: 500,
   yellowTolerancePercent: 5,
