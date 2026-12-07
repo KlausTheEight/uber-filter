@@ -36,18 +36,27 @@ describe('SettingsStore', () => {
     expect(settings.overlayEnabled).toBe(true);
     expect(settings.autoRejectEnabled).toBe(false);
     expect(settings.dryRunMode).toBe(true);
+    expect(settings.redAutoRejectSeconds).toBe(5);
+    expect(settings.yellowAutoRejectSeconds).toBe(15);
+    expect(settings.cashFilterEnabled).toBe(true);
   });
 
   it('actualiza campos parciales sin sobrescribir el resto', () => {
     const store = new SettingsStore(new InMemoryStorage());
 
-    store.update({minRateClpPerKm: 650, cashRejectStartTime: '20:30'});
+    store.update({
+      minRateClpPerKm: 650,
+      redAutoRejectSeconds: 3,
+      yellowAutoRejectSeconds: 10,
+      cashFilterEnabled: false,
+    });
     const settings = store.getAll();
 
     expect(settings.minRateClpPerKm).toBe(650);
-    expect(settings.cashRejectStartTime).toBe('20:30');
+    expect(settings.redAutoRejectSeconds).toBe(3);
+    expect(settings.yellowAutoRejectSeconds).toBe(10);
+    expect(settings.cashFilterEnabled).toBe(false);
     expect(settings.yellowTolerancePercent).toBe(5);
-    expect(settings.redAutoRejectSeconds).toBe(5);
   });
 
   it('vuelve a defaults si el JSON almacenado está corrupto', () => {
@@ -84,7 +93,7 @@ describe('HydratableStorage (SharedPreferences write-through)', () => {
     const store = new SettingsStore(storage);
     expect(store.getAll().minRateClpPerKm).toBe(700);
     expect(store.getAll().workZoneMode).toBe('DESTINATION_ONLY');
-    expect(store.getAll().overlayEnabled).toBe(true);
+    expect(store.getAll().yellowAutoRejectSeconds).toBe(15);
 
     store.update({minRateClpPerKm: 850, overlayEnabled: false});
     const persisted = JSON.parse(backing.get(SETTINGS_STORAGE_KEY) ?? '{}');

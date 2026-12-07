@@ -1,10 +1,13 @@
 [
   {
-    "id": "zona_azul_1",
-    "name": "Zona Azul 1",
+    "id": "lo_campino",
+    "name": "Lo Campino",
     "commune": "quilicura",
     "enabled": true,
-    "keywords": [],
+    "keywords": [
+      "lo campino",
+      "valle lo campino"
+    ],
     "streets": [
       "aguaviva",
       "alamillo",

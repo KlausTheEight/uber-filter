@@ -24,14 +24,15 @@ export interface AppSettings {
   autoRejectEnabled: boolean;
   dryRunMode: boolean;
   redAutoRejectSeconds: number;
-  yellowTimerMultiplier: number;
+  yellowAutoRejectSeconds: number;
+  yellowTimerMultiplier?: number;
   enableYellowAutoReject: boolean;
 
   // CU-05: Efectivo por Horario
   cashFilterEnabled: boolean;
-  rejectCashAllDay: boolean;
-  cashRejectStartTime: string; // Formato "HH:mm"
-  cashRejectEndTime: string; // Formato "HH:mm"
+  rejectCashAllDay?: boolean;
+  cashRejectStartTime?: string; // Formato "HH:mm"
+  cashRejectEndTime?: string; // Formato "HH:mm"
 
   // CU-06: Alerta Cambio de Destino
   destinationChangeAlertEnabled: boolean;

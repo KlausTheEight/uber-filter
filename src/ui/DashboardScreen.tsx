@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
+  Alert,
   AppState,
   ScrollView,
   StatusBar,
@@ -9,27 +10,25 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import {OfferHistoryEntry} from '../data/offerHistoryStore';
 import {buildOverlayPayload} from '../domain/OverlayMapper';
 import {parseOfferFromTextNodes} from '../domain/parser/OfferParser';
-import {getRedZonesSummary} from '../domain/rules/RedZoneRule';
 import {
   computeBlueZoneMinRate,
+  DEFAULT_BLUE_ZONES,
   getBlueZonesSummary,
 } from '../domain/rules/BlueZoneRule';
-import {evaluateOffer} from '../domain/RulesEngine';
+import {getRedZonesSummary} from '../domain/rules/RedZoneRule';
+import {evaluateOffer, formatRuleReason} from '../domain/RulesEngine';
 import {TrafficLight} from '../domain/types';
 import {
   openAccessibilitySettings,
   showNativeOverlay,
 } from '../native/AccessibilityBridge';
-import {
-  buildEvaluationDate,
-  offerPipeline,
-  PipelineState,
-} from '../runtime/OfferPipeline';
+import {offerPipeline, PipelineState} from '../runtime/OfferPipeline';
 import {SIMULATOR_PRESETS} from './OfferSimulatorPresets';
 
-type DashboardSource = 'LIVE' | 'SIMULATOR';
+type DashboardTab = 'LIVE' | 'HISTORY' | 'SIMULATOR';
 
 const LIGHT_THEME: Record<
   TrafficLight,
@@ -42,14 +41,31 @@ const LIGHT_THEME: Record<
   UNKNOWN: {cardBg: '#334155', badgeBg: '#1E293B', label: 'REVISAR'},
 };
 
+function formatTimeShort(timestampMs: number): string {
+  return new Date(timestampMs).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function formatClpSimple(value: number | null): string {
+  if (value === null) {
+    return 'n/d';
+  }
+  const rounded = Math.round(value);
+  return `$${rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
+}
+
 export function DashboardScreen(): React.JSX.Element {
   const [pipelineState, setPipelineState] = useState<PipelineState>(() =>
     offerPipeline.getState(),
   );
-  const [source, setSource] = useState<DashboardSource>('LIVE');
+  const [activeTab, setActiveTab] = useState<DashboardTab>('LIVE');
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
     SIMULATOR_PRESETS[0].id,
   );
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
 
   useEffect(() => {
     offerPipeline.start();
@@ -68,39 +84,56 @@ export function DashboardScreen(): React.JSX.Element {
     };
   }, []);
 
-  const {settings, serviceConnected, liveSnapshot, simulateNight} =
-    pipelineState;
+  const {settings, serviceConnected, liveSnapshot, history} = pipelineState;
 
   const redZonesSummary = useMemo(() => getRedZonesSummary(), []);
   const blueZonesSummary = useMemo(() => getBlueZonesSummary(), []);
+  const primaryBlueZoneName = useMemo(
+    () => DEFAULT_BLUE_ZONES.find(z => z.enabled)?.name ?? 'Zona Azul',
+    [],
+  );
 
   const selectedPreset =
     SIMULATOR_PRESETS.find(item => item.id === selectedPresetId) ??
     SIMULATOR_PRESETS[0];
 
   const activeTextNodes =
-    source === 'LIVE'
-      ? liveSnapshot?.textNodes ?? []
-      : selectedPreset.textNodes;
+    activeTab === 'SIMULATOR'
+      ? selectedPreset.textNodes
+      : liveSnapshot?.textNodes ?? [];
 
   const {offer, evaluation} = useMemo(() => {
-    const evalDate = buildEvaluationDate(simulateNight);
     const parsed = parseOfferFromTextNodes(activeTextNodes, {
       includePickupDistance: settings.includePickupDistance,
-      detectedAtIso: evalDate.toISOString(),
       rejectButtonBounds:
-        source === 'LIVE'
+        activeTab === 'LIVE'
           ? liveSnapshot?.rejectButtonBounds ?? undefined
           : undefined,
     });
-    const evaluated = evaluateOffer(parsed, settings, {now: evalDate});
+    const evaluated = evaluateOffer(parsed, settings);
     return {offer: parsed, evaluation: evaluated};
-  }, [activeTextNodes, settings, simulateNight, source, liveSnapshot]);
+  }, [activeTextNodes, settings, activeTab, liveSnapshot]);
 
   const theme = LIGHT_THEME[evaluation.light];
   const liveCapturedAt = liveSnapshot
-    ? new Date(liveSnapshot.timestampMs).toLocaleTimeString()
+    ? formatTimeShort(liveSnapshot.timestampMs)
     : null;
+
+  const headerSubtitle = useMemo(() => {
+    const parts = [`Mín $${settings.minRateClpPerKm}/km`];
+    if (settings.blueZonesEnabled) {
+      parts.push(`${primaryBlueZoneName} +${settings.blueZoneSurchargePercent}%`);
+    }
+    if (settings.autoRejectEnabled) {
+      const slowPart = settings.enableYellowAutoReject
+        ? `/${settings.yellowAutoRejectSeconds}s`
+        : '';
+      parts.push(`Auto ${settings.redAutoRejectSeconds}s${slowPart}`);
+    } else {
+      parts.push('Auto OFF');
+    }
+    return parts.join(' · ');
+  }, [settings, primaryBlueZoneName]);
 
   const handleTestOverlay = (): void => {
     void showNativeOverlay(
@@ -116,8 +149,84 @@ export function DashboardScreen(): React.JSX.Element {
     );
   };
 
-  const yellowDelaySec =
-    settings.redAutoRejectSeconds * settings.yellowTimerMultiplier;
+  const confirmResetSettings = (): void => {
+    Alert.alert(
+      'Restaurar valores',
+      '¿Volver todas las reglas y timers a sus valores por defecto?',
+      [
+        {text: 'Cancelar', style: 'cancel'},
+        {
+          text: 'Restaurar',
+          style: 'destructive',
+          onPress: () => offerPipeline.resetSettings(),
+        },
+      ],
+    );
+  };
+
+  const confirmClearHistory = (): void => {
+    Alert.alert(
+      'Limpiar historial',
+      '¿Eliminar todas las ofertas guardadas en el historial?',
+      [
+        {text: 'Cancelar', style: 'cancel'},
+        {
+          text: 'Limpiar',
+          style: 'destructive',
+          onPress: () => offerPipeline.clearHistory(),
+        },
+      ],
+    );
+  };
+
+  const readableReasons = evaluation.allReasons
+    .map(formatRuleReason)
+    .join(' · ');
+
+  const renderHistoryCard = (item: OfferHistoryEntry) => {
+    const itemTheme = LIGHT_THEME[item.light];
+    const reasons = item.allReasons.map(formatRuleReason).join(' · ');
+    return (
+      <View
+        key={`${item.offerHash}_${item.timestampMs}`}
+        style={[
+          styles.historyCard,
+          {borderLeftColor: itemTheme.cardBg},
+        ]}>
+        <View style={styles.historyHeader}>
+          <View style={[styles.historyBadge, {backgroundColor: itemTheme.cardBg}]}>
+            <Text style={styles.historyBadgeText}>{itemTheme.label}</Text>
+          </View>
+          <Text style={styles.historyRate}>
+            {item.rateClpPerKm !== null
+              ? `${formatClpSimple(item.rateClpPerKm)}/km`
+              : 'Sin tarifa'}
+          </Text>
+          <Text style={styles.historyTime}>
+            {formatTimeShort(item.timestampMs)}
+          </Text>
+        </View>
+
+        <Text style={styles.historyMeta}>
+          {formatClpSimple(item.priceClp)} ·{' '}
+          {item.totalKm !== null ? `${item.totalKm} km` : 'km n/d'} ·{' '}
+          {item.isCash ? 'Efectivo' : 'Tarjeta'}
+        </Text>
+
+        {item.originText && (
+          <Text style={styles.historyAddr} numberOfLines={1}>
+            Origen: {item.originText}
+          </Text>
+        )}
+        {item.destinationText && (
+          <Text style={styles.historyAddr} numberOfLines={1}>
+            Destino: {item.destinationText}
+          </Text>
+        )}
+        <Text style={styles.historyReason}>{reasons}</Text>
+      </View>
+    );
+  };
 
   return (
     <View style={styles.root}>
@@ -126,12 +235,10 @@ export function DashboardScreen(): React.JSX.Element {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}>
         <View style={styles.headerRow}>
-          <View>
+          <View style={styles.headerTitleWrap}>
             <Text style={styles.appTitle}>UberFilter · Quilicura</Text>
-            <Text style={styles.appSubtitle}>
-              {source === 'LIVE'
-                ? 'Overlay + Auto-Rechazo + Zonas Rojas'
-                : 'Modo simulador local'}
+            <Text style={styles.appSubtitle} numberOfLines={1}>
+              {headerSubtitle}
             </Text>
           </View>
           <TouchableOpacity
@@ -146,449 +253,578 @@ export function DashboardScreen(): React.JSX.Element {
           </TouchableOpacity>
         </View>
 
+        {/* Navegación principal */}
         <View style={styles.modeSwitchRow}>
           <TouchableOpacity
             style={[
               styles.modeBtn,
-              source === 'LIVE' && styles.modeBtnActive,
+              activeTab === 'LIVE' && styles.modeBtnActive,
             ]}
             onPress={() => {
-              setSource('LIVE');
+              setActiveTab('LIVE');
               void offerPipeline.syncNativeState();
             }}>
             <Text
               style={[
                 styles.modeBtnText,
-                source === 'LIVE' && styles.modeBtnTextActive,
+                activeTab === 'LIVE' && styles.modeBtnTextActive,
               ]}>
-              En Vivo (Android)
+              En Vivo
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[
               styles.modeBtn,
-              source === 'SIMULATOR' && styles.modeBtnActive,
+              activeTab === 'HISTORY' && styles.modeBtnActive,
             ]}
-            onPress={() => setSource('SIMULATOR')}>
+            onPress={() => setActiveTab('HISTORY')}>
             <Text
               style={[
                 styles.modeBtnText,
-                source === 'SIMULATOR' && styles.modeBtnTextActive,
+                activeTab === 'HISTORY' && styles.modeBtnTextActive,
+              ]}>
+              Historial{history.length > 0 ? ` (${history.length})` : ''}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.modeBtn,
+              activeTab === 'SIMULATOR' && styles.modeBtnActive,
+            ]}
+            onPress={() => setActiveTab('SIMULATOR')}>
+            <Text
+              style={[
+                styles.modeBtnText,
+                activeTab === 'SIMULATOR' && styles.modeBtnTextActive,
               ]}>
               Simulador
             </Text>
           </TouchableOpacity>
         </View>
 
-        <View style={styles.overlayBar}>
-          <TouchableOpacity
-            style={styles.overlayActionPrimary}
-            onPress={handleTestOverlay}>
-            <Text style={styles.overlayActionText}>Probar Overlay</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.overlayActionSecondary}
-            onPress={() => offerPipeline.hideOverlay()}>
-            <Text style={styles.overlayActionText}>Ocultar</Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={[styles.lightCard, {backgroundColor: theme.cardBg}]}>
-          <View style={styles.lightCardHeader}>
-            <View style={[styles.badge, {backgroundColor: theme.badgeBg}]}>
-              <Text style={styles.badgeText}>{theme.label}</Text>
+        {activeTab === 'HISTORY' ? (
+          <View>
+            <View style={styles.historyTopBar}>
+              <Text style={styles.sectionTitle}>
+                Últimas ofertas evaluadas ({history.length})
+              </Text>
+              {history.length > 0 && (
+                <TouchableOpacity
+                  style={styles.clearBtn}
+                  onPress={confirmClearHistory}>
+                  <Text style={styles.clearBtnText}>Limpiar</Text>
+                </TouchableOpacity>
+              )}
             </View>
-            <Text style={styles.clockBadge}>
-              {simulateNight ? 'Forzado: 22:00 (Noche)' : 'Hora real'}
-            </Text>
+
+            {history.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyTitle}>Sin ofertas registradas</Text>
+                <Text style={styles.emptyHint}>
+                  Las solicitudes que recibas en Uber Driver quedarán guardadas
+                  aquí (máximo 20) para que puedas revisar calles y tarifas al
+                  terminar tu turno.
+                </Text>
+              </View>
+            ) : (
+              history.map(renderHistoryCard)
+            )}
           </View>
-
-          <Text style={styles.headline}>
-            {source === 'LIVE' && !liveSnapshot
-              ? 'ESPERANDO OFERTA'
-              : evaluation.displayHeadline}
-          </Text>
-          <Text style={styles.subline}>
-            {source === 'LIVE' && !liveSnapshot
-              ? 'Abre Uber Driver o Google Keep con una oferta para ver el overlay flotante'
-              : evaluation.displaySubline}
-          </Text>
-
-          <View style={styles.metricsRow}>
-            <Text style={styles.metricText}>
-              Monto: {offer.priceClp !== null ? `$${offer.priceClp}` : 'n/d'}
-            </Text>
-            <Text style={styles.metricText}>
-              Dist: {offer.totalKm !== null ? `${offer.totalKm} km` : 'n/d'}
-            </Text>
-            <Text style={styles.metricText}>
-              Pago: {offer.isCash ? 'Efectivo' : 'Tarjeta'}
-            </Text>
-          </View>
-
-          <Text style={styles.reasonsText}>
-            Motivos: {evaluation.allReasons.join(' · ')}
-          </Text>
-          {source === 'LIVE' && liveSnapshot && (
-            <Text style={styles.sourceMeta}>
-              Última oferta: {liveSnapshot.packageName} · {liveCapturedAt} (
-              {liveSnapshot.textNodes.length} nodos)
-            </Text>
-          )}
-          {evaluation.autoRejectDelaySec !== null && (
-            <Text style={styles.timerText}>
-              Auto-rechazo en {evaluation.autoRejectDelaySec}s (
-              {settings.dryRunMode ? 'Dry-Run seguro' : 'REAL'})
-            </Text>
-          )}
-        </View>
-
-        {source === 'SIMULATOR' && (
+        ) : (
           <>
-            <Text style={styles.sectionTitle}>Simular tarjeta Uber</Text>
-            <View style={styles.presetsGrid}>
-              {SIMULATOR_PRESETS.map(preset => {
-                const active = preset.id === selectedPreset.id;
-                return (
-                  <TouchableOpacity
-                    key={preset.id}
-                    style={[
-                      styles.presetBtn,
-                      active && styles.presetBtnActive,
-                    ]}
-                    onPress={() => setSelectedPresetId(preset.id)}>
-                    <Text
-                      style={[
-                        styles.presetLabel,
-                        active && styles.presetLabelActive,
-                      ]}>
-                      {preset.label}
-                    </Text>
-                    <Text style={styles.presetDesc}>{preset.description}</Text>
-                  </TouchableOpacity>
-                );
-              })}
+            {/* Tarjeta Semáforo */}
+            <View style={[styles.lightCard, {backgroundColor: theme.cardBg}]}>
+              <View style={styles.lightCardHeader}>
+                <View style={[styles.badge, {backgroundColor: theme.badgeBg}]}>
+                  <Text style={styles.badgeText}>{theme.label}</Text>
+                </View>
+                {activeTab === 'LIVE' && liveCapturedAt ? (
+                  <Text style={styles.clockBadge}>{liveCapturedAt}</Text>
+                ) : activeTab === 'SIMULATOR' ? (
+                  <Text style={styles.clockBadge}>Simulación</Text>
+                ) : null}
+              </View>
+
+              <Text style={styles.headline}>
+                {activeTab === 'LIVE' && !liveSnapshot
+                  ? 'ESPERANDO OFERTA'
+                  : evaluation.displayHeadline}
+              </Text>
+              <Text style={styles.subline}>
+                {activeTab === 'LIVE' && !liveSnapshot
+                  ? 'Conéctate en Uber Driver para evaluar ofertas en vivo'
+                  : evaluation.displaySubline}
+              </Text>
+
+              <View style={styles.metricsRow}>
+                <Text style={styles.metricText}>
+                  Monto: {formatClpSimple(offer.priceClp)}
+                </Text>
+                <Text style={styles.metricText}>
+                  Dist: {offer.totalKm !== null ? `${offer.totalKm} km` : 'n/d'}
+                </Text>
+                <Text style={styles.metricText}>
+                  Pago: {offer.isCash ? 'Efectivo' : 'Tarjeta'}
+                </Text>
+              </View>
+
+              <Text style={styles.reasonsText}>{readableReasons}</Text>
+
+              {evaluation.autoRejectDelaySec !== null && (
+                <Text style={styles.timerText}>
+                  Auto-rechazo en {evaluation.autoRejectDelaySec}s (
+                  {settings.dryRunMode ? 'Dry-Run seguro' : 'REAL'})
+                </Text>
+              )}
             </View>
+
+            {/* Controles exclusivos del Simulador */}
+            {activeTab === 'SIMULATOR' && (
+              <>
+                <TouchableOpacity
+                  style={styles.overlayActionPrimary}
+                  onPress={handleTestOverlay}>
+                  <Text style={styles.overlayActionText}>
+                    Probar Overlay flotante (Dry-Run)
+                  </Text>
+                </TouchableOpacity>
+
+                <Text style={styles.sectionTitle}>Simular tarjeta Uber</Text>
+                <View style={styles.presetsGrid}>
+                  {SIMULATOR_PRESETS.map(preset => {
+                    const active = preset.id === selectedPreset.id;
+                    return (
+                      <TouchableOpacity
+                        key={preset.id}
+                        style={[
+                          styles.presetBtn,
+                          active && styles.presetBtnActive,
+                        ]}
+                        onPress={() => setSelectedPresetId(preset.id)}>
+                        <Text
+                          style={[
+                            styles.presetLabel,
+                            active && styles.presetLabelActive,
+                          ]}>
+                          {preset.label}
+                        </Text>
+                        <Text style={styles.presetDesc}>
+                          {preset.description}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </>
+            )}
+
+            {/* Sección Auto-Rechazo */}
+            <Text style={styles.sectionTitle}>Auto-Rechazo</Text>
+            <View style={styles.panel}>
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>Activar Auto-Rechazo</Text>
+                  <Text style={styles.rowHint}>
+                    Cuenta regresiva y botón CANCELAR en el overlay
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.autoRejectEnabled}
+                  onValueChange={val =>
+                    offerPipeline.updateSettings({autoRejectEnabled: val})
+                  }
+                />
+              </View>
+
+              {settings.autoRejectEnabled && (
+                <>
+                  <View style={styles.divider} />
+
+                  <View style={styles.row}>
+                    <View style={styles.rowTextWrap}>
+                      <Text style={styles.rowLabel}>Modo Seguro (Dry-Run)</Text>
+                      <Text style={styles.rowHint}>
+                        {settings.dryRunMode
+                          ? 'Simula el rechazo sin tocar la X real de Uber'
+                          : 'ATENCIÓN: tocará automáticamente la X de Uber'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={settings.dryRunMode}
+                      onValueChange={val =>
+                        offerPipeline.updateSettings({dryRunMode: val})
+                      }
+                    />
+                  </View>
+
+                  <View style={styles.divider} />
+
+                  <View style={styles.row}>
+                    <View style={styles.rowTextWrap}>
+                      <Text style={styles.rowLabel}>Espera en ROJO</Text>
+                      <Text style={styles.rowHint}>
+                        Rechazo rápido para ofertas descartadas
+                      </Text>
+                    </View>
+                    <View style={styles.stepper}>
+                      <TouchableOpacity
+                        style={styles.stepBtn}
+                        onPress={() =>
+                          offerPipeline.updateSettings({
+                            redAutoRejectSeconds: Math.max(
+                              2,
+                              settings.redAutoRejectSeconds - 1,
+                            ),
+                          })
+                        }>
+                        <Text style={styles.stepBtnText}>-1s</Text>
+                      </TouchableOpacity>
+                      <Text style={styles.stepValue}>
+                        {settings.redAutoRejectSeconds}s
+                      </Text>
+                      <TouchableOpacity
+                        style={styles.stepBtn}
+                        onPress={() =>
+                          offerPipeline.updateSettings({
+                            redAutoRejectSeconds: Math.min(
+                              15,
+                              settings.redAutoRejectSeconds + 1,
+                            ),
+                          })
+                        }>
+                        <Text style={styles.stepBtnText}>+1s</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  <View style={styles.divider} />
+
+                  <View style={styles.row}>
+                    <View style={styles.rowTextWrap}>
+                      <Text style={styles.rowLabel}>
+                        Auto-rechazar AMARILLO y AZUL
+                      </Text>
+                      <Text style={styles.rowHint}>
+                        {settings.enableYellowAutoReject
+                          ? `Rechaza en ${settings.yellowAutoRejectSeconds}s si no cancelas`
+                          : 'Solo muestra el aviso sin rechazar'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={settings.enableYellowAutoReject}
+                      onValueChange={val =>
+                        offerPipeline.updateSettings({
+                          enableYellowAutoReject: val,
+                        })
+                      }
+                    />
+                  </View>
+
+                  {settings.enableYellowAutoReject && (
+                    <>
+                      <View style={styles.divider} />
+
+                      <View style={styles.row}>
+                        <View style={styles.rowTextWrap}>
+                          <Text style={styles.rowLabel}>
+                            Espera en AMARILLO / AZUL
+                          </Text>
+                          <Text style={styles.rowHint}>
+                            Tiempo extra para revisar ofertas dudosas
+                          </Text>
+                        </View>
+                        <View style={styles.stepper}>
+                          <TouchableOpacity
+                            style={styles.stepBtn}
+                            onPress={() =>
+                              offerPipeline.updateSettings({
+                                yellowAutoRejectSeconds: Math.max(
+                                  3,
+                                  settings.yellowAutoRejectSeconds - 1,
+                                ),
+                              })
+                            }>
+                            <Text style={styles.stepBtnText}>-1s</Text>
+                          </TouchableOpacity>
+                          <Text style={styles.stepValue}>
+                            {settings.yellowAutoRejectSeconds}s
+                          </Text>
+                          <TouchableOpacity
+                            style={styles.stepBtn}
+                            onPress={() =>
+                              offerPipeline.updateSettings({
+                                yellowAutoRejectSeconds: Math.min(
+                                  30,
+                                  settings.yellowAutoRejectSeconds + 1,
+                                ),
+                              })
+                            }>
+                            <Text style={styles.stepBtnText}>+1s</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    </>
+                  )}
+                </>
+              )}
+            </View>
+
+            {/* Sección Zonas y Filtros */}
+            <Text style={styles.sectionTitle}>Zonas y filtros</Text>
+            <View style={styles.panel}>
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>Overlay flotante automático</Text>
+                  <Text style={styles.rowHint}>
+                    Muestra el semáforo encima de Uber Driver
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.overlayEnabled}
+                  onValueChange={val =>
+                    offerPipeline.updateSettings({overlayEnabled: val})
+                  }
+                />
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>
+                    Rechazar viajes en efectivo
+                  </Text>
+                  <Text style={styles.rowHint}>
+                    {settings.cashFilterEnabled
+                      ? 'Bloquea cualquier solicitud en efectivo'
+                      : 'Permite solicitudes en efectivo'}
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.cashFilterEnabled}
+                  onValueChange={val =>
+                    offerPipeline.updateSettings({cashFilterEnabled: val})
+                  }
+                />
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>Bloquear Zonas Rojas</Text>
+                  <Text style={styles.rowHint}>
+                    {redZonesSummary.zoneCount} sectores ·{' '}
+                    {redZonesSummary.streetCount} calles interiores
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.redZonesEnabled}
+                  onValueChange={val =>
+                    offerPipeline.updateSettings({redZonesEnabled: val})
+                  }
+                />
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>
+                    Zona Azul ({primaryBlueZoneName})
+                  </Text>
+                  <Text style={styles.rowHint}>
+                    {blueZonesSummary.streetCount} calles · exige +
+                    {settings.blueZoneSurchargePercent}% para verde
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.blueZonesEnabled}
+                  onValueChange={val =>
+                    offerPipeline.updateSettings({blueZonesEnabled: val})
+                  }
+                />
+              </View>
+
+              {settings.blueZonesEnabled && (
+                <>
+                  <View style={styles.divider} />
+
+                  <View style={styles.row}>
+                    <View style={styles.rowTextWrap}>
+                      <Text style={styles.rowLabel}>Recargo Zona Azul</Text>
+                      <Text style={styles.rowHint}>
+                        Verde desde $
+                        {computeBlueZoneMinRate(
+                          settings.minRateClpPerKm,
+                          settings.blueZoneSurchargePercent,
+                        )}
+                        /km
+                      </Text>
+                    </View>
+                    <View style={styles.stepper}>
+                      <TouchableOpacity
+                        style={styles.stepBtn}
+                        onPress={() =>
+                          offerPipeline.updateSettings({
+                            blueZoneSurchargePercent: Math.max(
+                              10,
+                              settings.blueZoneSurchargePercent - 5,
+                            ),
+                          })
+                        }>
+                        <Text style={styles.stepBtnText}>-5%</Text>
+                      </TouchableOpacity>
+                      <Text style={styles.stepValue}>
+                        +{settings.blueZoneSurchargePercent}%
+                      </Text>
+                      <TouchableOpacity
+                        style={styles.stepBtn}
+                        onPress={() =>
+                          offerPipeline.updateSettings({
+                            blueZoneSurchargePercent: Math.min(
+                              200,
+                              settings.blueZoneSurchargePercent + 5,
+                            ),
+                          })
+                        }>
+                        <Text style={styles.stepBtnText}>+5%</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </>
+              )}
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>Tarifa mínima ($/km)</Text>
+                  <Text style={styles.rowHint}>
+                    Amarillo desde $
+                    {Math.round(
+                      (settings.minRateClpPerKm *
+                        (100 - settings.yellowTolerancePercent)) /
+                        100,
+                    )}
+                    /km
+                  </Text>
+                </View>
+                <View style={styles.stepper}>
+                  <TouchableOpacity
+                    style={styles.stepBtn}
+                    onPress={() =>
+                      offerPipeline.updateSettings({
+                        minRateClpPerKm: Math.max(
+                          200,
+                          settings.minRateClpPerKm - 50,
+                        ),
+                      })
+                    }>
+                    <Text style={styles.stepBtnText}>-50</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.stepValue}>
+                    ${settings.minRateClpPerKm}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.stepBtn}
+                    onPress={() =>
+                      offerPipeline.updateSettings({
+                        minRateClpPerKm: settings.minRateClpPerKm + 50,
+                      })
+                    }>
+                    <Text style={styles.stepBtnText}>+50</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>
+                    Solo exigir destino en Quilicura
+                  </Text>
+                  <Text style={styles.rowHint}>
+                    {settings.workZoneMode === 'DESTINATION_ONLY'
+                      ? 'Acepta recoger fuera si termina en Quilicura'
+                      : 'Exige origen y destino dentro de Quilicura'}
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.workZoneMode === 'DESTINATION_ONLY'}
+                  onValueChange={val =>
+                    offerPipeline.updateSettings({
+                      workZoneMode: val ? 'DESTINATION_ONLY' : 'BOTH_INSIDE',
+                    })
+                  }
+                />
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>
+                    Incluir distancia de recogida
+                  </Text>
+                  <Text style={styles.rowHint}>
+                    Recogida: {offer.pickupKm ?? 0} km · Viaje:{' '}
+                    {offer.tripKm ?? 0} km
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.includePickupDistance}
+                  onValueChange={val =>
+                    offerPipeline.updateSettings({includePickupDistance: val})
+                  }
+                />
+              </View>
+
+              <View style={styles.divider} />
+
+              <TouchableOpacity
+                style={styles.resetBtn}
+                onPress={confirmResetSettings}>
+                <Text style={styles.resetBtnText}>
+                  Restaurar valores por defecto
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Inspector técnico plegable */}
+            <TouchableOpacity
+              style={styles.debugBox}
+              activeOpacity={0.8}
+              onPress={() => setInspectorOpen(prev => !prev)}>
+              <View style={styles.debugHeader}>
+                <Text style={styles.debugTitle}>
+                  Inspector técnico (OfferParser)
+                </Text>
+                <Text style={styles.debugChevron}>
+                  {inspectorOpen ? 'Ocultar ▲' : 'Ver ▼'}
+                </Text>
+              </View>
+              {inspectorOpen && (
+                <View style={styles.debugBody}>
+                  <Text style={styles.debugLine}>
+                    Origen: {offer.originText ?? 'No detectado'}
+                  </Text>
+                  <Text style={styles.debugLine}>
+                    Destino: {offer.destinationText ?? 'No detectado'}
+                  </Text>
+                  <Text style={styles.debugLine}>
+                    Botón X:{' '}
+                    {offer.rejectButtonBounds
+                      ? `Detectado (${offer.rejectButtonBounds.left},${offer.rejectButtonBounds.top})`
+                      : 'No detectado'}
+                  </Text>
+                  <Text style={styles.debugLine}>Hash: {offer.offerHash}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
           </>
         )}
-
-        <Text style={styles.sectionTitle}>Auto-Rechazo (CU-04)</Text>
-        <View style={styles.panel}>
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Activar Auto-Rechazo</Text>
-              <Text style={styles.rowHint}>
-                Muestra cuenta regresiva y botón CANCELAR en el overlay
-              </Text>
-            </View>
-            <Switch
-              value={settings.autoRejectEnabled}
-              onValueChange={val =>
-                offerPipeline.updateSettings({autoRejectEnabled: val})
-              }
-            />
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Modo Seguro (Dry-Run)</Text>
-              <Text style={styles.rowHint}>
-                {settings.dryRunMode
-                  ? 'Simula el rechazo sin tocar la X real de Uber'
-                  : 'ATENCIÓN: tocará automáticamente la X de Uber'}
-              </Text>
-            </View>
-            <Switch
-              value={settings.dryRunMode}
-              onValueChange={val =>
-                offerPipeline.updateSettings({dryRunMode: val})
-              }
-            />
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View>
-              <Text style={styles.rowLabel}>Espera en ROJO (seg)</Text>
-              <Text style={styles.rowHint}>
-                Amarillo / Azul:{' '}
-                {settings.enableYellowAutoReject
-                  ? `${yellowDelaySec}s (${settings.yellowTimerMultiplier}x)`
-                  : 'Sin auto-rechazo'}
-              </Text>
-            </View>
-            <View style={styles.stepper}>
-              <TouchableOpacity
-                style={styles.stepBtn}
-                onPress={() =>
-                  offerPipeline.updateSettings({
-                    redAutoRejectSeconds: Math.max(
-                      2,
-                      settings.redAutoRejectSeconds - 1,
-                    ),
-                  })
-                }>
-                <Text style={styles.stepBtnText}>-1s</Text>
-              </TouchableOpacity>
-              <Text style={styles.stepValue}>
-                {settings.redAutoRejectSeconds}s
-              </Text>
-              <TouchableOpacity
-                style={styles.stepBtn}
-                onPress={() =>
-                  offerPipeline.updateSettings({
-                    redAutoRejectSeconds: Math.min(
-                      12,
-                      settings.redAutoRejectSeconds + 1,
-                    ),
-                  })
-                }>
-                <Text style={styles.stepBtnText}>+1s</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Auto-rechazar AMARILLO y AZUL</Text>
-              <Text style={styles.rowHint}>
-                Da {yellowDelaySec}s antes de rechazar tarifa casi mínima
-              </Text>
-            </View>
-            <Switch
-              value={settings.enableYellowAutoReject}
-              onValueChange={val =>
-                offerPipeline.updateSettings({enableYellowAutoReject: val})
-              }
-            />
-          </View>
-        </View>
-
-        <Text style={styles.sectionTitle}>Reglas guardadas en dispositivo</Text>
-        <View style={styles.panel}>
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Overlay flotante automático</Text>
-              <Text style={styles.rowHint}>
-                Muestra el semáforo encima de Uber Driver y Keep
-              </Text>
-            </View>
-            <Switch
-              value={settings.overlayEnabled}
-              onValueChange={val =>
-                offerPipeline.updateSettings({overlayEnabled: val})
-              }
-            />
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Bloquear Zonas Rojas (CU-02)</Text>
-              <Text style={styles.rowHint}>
-                {redZonesSummary.zoneCount} sectores ·{' '}
-                {redZonesSummary.streetCount} calles interiores cargadas
-              </Text>
-            </View>
-            <Switch
-              value={settings.redZonesEnabled}
-              onValueChange={val =>
-                offerPipeline.updateSettings({redZonesEnabled: val})
-              }
-            />
-          </View>
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Zonas Azules (recargo tarifa)</Text>
-              <Text style={styles.rowHint}>
-                {blueZonesSummary.zoneCount} sector(es) ·{' '}
-                {blueZonesSummary.streetCount} calles interiores cargadas
-              </Text>
-            </View>
-            <Switch
-              value={settings.blueZonesEnabled}
-              onValueChange={val =>
-                offerPipeline.updateSettings({blueZonesEnabled: val})
-              }
-            />
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Recargo Zona Azul (%)</Text>
-              <Text style={styles.rowHint}>
-                Verde desde $
-                {computeBlueZoneMinRate(
-                  settings.minRateClpPerKm,
-                  settings.blueZoneSurchargePercent,
-                )}
-                /km (+{settings.blueZoneSurchargePercent}%)
-              </Text>
-            </View>
-            <View style={styles.stepper}>
-              <TouchableOpacity
-                style={styles.stepBtn}
-                onPress={() =>
-                  offerPipeline.updateSettings({
-                    blueZoneSurchargePercent: Math.max(
-                      10,
-                      settings.blueZoneSurchargePercent - 5,
-                    ),
-                  })
-                }>
-                <Text style={styles.stepBtnText}>-5%</Text>
-              </TouchableOpacity>
-              <Text style={styles.stepValue}>
-                +{settings.blueZoneSurchargePercent}%
-              </Text>
-              <TouchableOpacity
-                style={styles.stepBtn}
-                onPress={() =>
-                  offerPipeline.updateSettings({
-                    blueZoneSurchargePercent: Math.min(
-                      200,
-                      settings.blueZoneSurchargePercent + 5,
-                    ),
-                  })
-                }>
-                <Text style={styles.stepBtnText}>+5%</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View>
-              <Text style={styles.rowLabel}>Tarifa mínima ($/km)</Text>
-              <Text style={styles.rowHint}>
-                Amarillo sobre $
-                {Math.round(
-                  (settings.minRateClpPerKm *
-                    (100 - settings.yellowTolerancePercent)) /
-                    100,
-                )}
-                /km
-              </Text>
-            </View>
-            <View style={styles.stepper}>
-              <TouchableOpacity
-                style={styles.stepBtn}
-                onPress={() =>
-                  offerPipeline.updateSettings({
-                    minRateClpPerKm: Math.max(
-                      200,
-                      settings.minRateClpPerKm - 50,
-                    ),
-                  })
-                }>
-                <Text style={styles.stepBtnText}>-50</Text>
-              </TouchableOpacity>
-              <Text style={styles.stepValue}>${settings.minRateClpPerKm}</Text>
-              <TouchableOpacity
-                style={styles.stepBtn}
-                onPress={() =>
-                  offerPipeline.updateSettings({
-                    minRateClpPerKm: settings.minRateClpPerKm + 50,
-                  })
-                }>
-                <Text style={styles.stepBtnText}>+50</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>
-                Forzar horario nocturno (22:00)
-              </Text>
-              <Text style={styles.rowHint}>
-                Bloquea efectivo de {settings.cashRejectStartTime} a{' '}
-                {settings.cashRejectEndTime} (solo prueba)
-              </Text>
-            </View>
-            <Switch
-              value={simulateNight}
-              onValueChange={val => offerPipeline.setSimulateNight(val)}
-            />
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>
-                Solo exigir destino en Quilicura
-              </Text>
-              <Text style={styles.rowHint}>
-                Modo actual: {settings.workZoneMode}
-              </Text>
-            </View>
-            <Switch
-              value={settings.workZoneMode === 'DESTINATION_ONLY'}
-              onValueChange={val =>
-                offerPipeline.updateSettings({
-                  workZoneMode: val ? 'DESTINATION_ONLY' : 'BOTH_INSIDE',
-                })
-              }
-            />
-          </View>
-
-          <View style={styles.divider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowTextWrap}>
-              <Text style={styles.rowLabel}>Incluir distancia de recogida</Text>
-              <Text style={styles.rowHint}>
-                Recogida: {offer.pickupKm ?? 0} km · Viaje:{' '}
-                {offer.tripKm ?? 0} km
-              </Text>
-            </View>
-            <Switch
-              value={settings.includePickupDistance}
-              onValueChange={val =>
-                offerPipeline.updateSettings({includePickupDistance: val})
-              }
-            />
-          </View>
-
-          <View style={styles.divider} />
-
-          <TouchableOpacity
-            style={styles.resetBtn}
-            onPress={() => offerPipeline.resetSettings()}>
-            <Text style={styles.resetBtnText}>Restaurar valores por defecto</Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.debugBox}>
-          <Text style={styles.debugTitle}>Lectura del OfferParser</Text>
-          <Text style={styles.debugLine}>
-            Origen: {offer.originText ?? 'No detectado'}
-          </Text>
-          <Text style={styles.debugLine}>
-            Destino: {offer.destinationText ?? 'No detectado'}
-          </Text>
-          <Text style={styles.debugLine}>
-            Botón X:{' '}
-            {offer.rejectButtonBounds
-              ? `Detectado (${offer.rejectButtonBounds.left},${offer.rejectButtonBounds.top})`
-              : 'No detectado'}
-          </Text>
-          <Text style={styles.debugLine}>Hash: {offer.offerHash}</Text>
-        </View>
       </ScrollView>
     </View>
   );
@@ -609,6 +845,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
+  },
+  headerTitleWrap: {
+    flex: 1,
+    paddingRight: 10,
   },
   appTitle: {
     fontSize: 21,
@@ -642,7 +882,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#1E293B',
     borderRadius: 12,
     padding: 4,
-    marginBottom: 10,
+    marginBottom: 14,
   },
   modeBtn: {
     flex: 1,
@@ -661,24 +901,12 @@ const styles = StyleSheet.create({
   modeBtnTextActive: {
     color: '#FFFFFF',
   },
-  overlayBar: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 14,
-  },
   overlayActionPrimary: {
-    flex: 2,
     backgroundColor: '#0284C7',
     borderRadius: 10,
-    paddingVertical: 9,
+    paddingVertical: 10,
     alignItems: 'center',
-  },
-  overlayActionSecondary: {
-    flex: 1,
-    backgroundColor: '#334155',
-    borderRadius: 10,
-    paddingVertical: 9,
-    alignItems: 'center',
+    marginBottom: 16,
   },
   overlayActionText: {
     color: '#FFFFFF',
@@ -740,11 +968,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 8,
   },
-  sourceMeta: {
-    color: '#CBD5E1',
-    fontSize: 11,
-    marginTop: 6,
-  },
   timerText: {
     color: '#FEF08A',
     fontSize: 13,
@@ -753,7 +976,7 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     color: '#CBD5E1',
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
     marginBottom: 8,
     textTransform: 'uppercase',
@@ -864,15 +1087,114 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#1F2937',
   },
+  debugHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   debugTitle: {
     color: '#94A3B8',
     fontSize: 12,
     fontWeight: '700',
-    marginBottom: 6,
+  },
+  debugChevron: {
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  debugBody: {
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#1F2937',
   },
   debugLine: {
     color: '#CBD5E1',
     fontSize: 12,
     marginBottom: 2,
+  },
+  historyTopBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  clearBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#334155',
+  },
+  clearBtnText: {
+    color: '#E2E8F0',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  emptyBox: {
+    backgroundColor: '#1E293B',
+    borderRadius: 14,
+    padding: 20,
+    alignItems: 'center',
+  },
+  emptyTitle: {
+    color: '#F8FAFC',
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  emptyHint: {
+    color: '#94A3B8',
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  historyCard: {
+    backgroundColor: '#1E293B',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+    borderLeftWidth: 4,
+  },
+  historyHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  historyBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    marginRight: 8,
+  },
+  historyBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  historyRate: {
+    color: '#F8FAFC',
+    fontSize: 14,
+    fontWeight: '700',
+    flex: 1,
+  },
+  historyTime: {
+    color: '#94A3B8',
+    fontSize: 11,
+  },
+  historyMeta: {
+    color: '#CBD5E1',
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  historyAddr: {
+    color: '#94A3B8',
+    fontSize: 12,
+  },
+  historyReason: {
+    color: '#E2E8F0',
+    fontSize: 11,
+    marginTop: 5,
+    fontWeight: '600',
   },
 });

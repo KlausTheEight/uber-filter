@@ -21,13 +21,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoRejectEnabled: false,
   dryRunMode: true,
   redAutoRejectSeconds: 5,
-  yellowTimerMultiplier: 3,
+  yellowAutoRejectSeconds: 15,
   enableYellowAutoReject: true,
 
   cashFilterEnabled: true,
-  rejectCashAllDay: false,
-  cashRejectStartTime: '21:00',
-  cashRejectEndTime: '06:00',
 
   destinationChangeAlertEnabled: true,
   maxAllowedDeltaKm: 2.0,
@@ -63,10 +60,6 @@ export class InMemoryStorage implements KeyValueStorage {
   }
 }
 
-/**
- * Caché síncrona en memoria respaldada por un almacenamiento asíncrono nativo (SharedPreferences).
- * Permite hidratar en el arranque y persistir cada cambio en segundo plano sin bloquear la UI.
- */
 export class HydratableStorage implements KeyValueStorage {
   private readonly cache = new Map<string, string>();
 

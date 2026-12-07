@@ -1,4 +1,9 @@
 import {
+  HISTORY_STORAGE_KEY,
+  OfferHistoryEntry,
+  OfferHistoryStore,
+} from '../data/offerHistoryStore';
+import {
   HydratableStorage,
   InMemoryStorage,
   SETTINGS_STORAGE_KEY,
@@ -23,21 +28,15 @@ export interface PipelineState {
   settings: AppSettings;
   serviceConnected: boolean;
   liveSnapshot: NativeScreenSnapshot | null;
-  simulateNight: boolean;
+  history: OfferHistoryEntry[];
 }
 
 type StateListener = (state: PipelineState) => void;
 
-export function buildEvaluationDate(forceNight: boolean): Date {
-  if (forceNight) {
-    return new Date(2026, 10, 28, 22, 0, 0);
-  }
-  return new Date();
-}
-
 class OfferPipelineController {
   private readonly storage: HydratableStorage | InMemoryStorage;
   private readonly store: SettingsStore;
+  private readonly historyStore: OfferHistoryStore;
   private readonly listeners = new Set<StateListener>();
 
   private state: PipelineState;
@@ -50,11 +49,12 @@ class OfferPipelineController {
       ? new HydratableStorage(nativeDriver)
       : new InMemoryStorage();
     this.store = new SettingsStore(this.storage);
+    this.historyStore = new OfferHistoryStore(this.storage);
     this.state = {
       settings: this.store.getAll(),
       serviceConnected: false,
       liveSnapshot: null,
-      simulateNight: false,
+      history: this.historyStore.getAll(),
     };
   }
 
@@ -66,9 +66,12 @@ class OfferPipelineController {
 
     if (this.storage instanceof HydratableStorage) {
       this.storage
-        .hydrate([SETTINGS_STORAGE_KEY])
+        .hydrate([SETTINGS_STORAGE_KEY, HISTORY_STORAGE_KEY])
         .then(() => {
-          this.setState({settings: this.store.getAll()});
+          this.setState({
+            settings: this.store.getAll(),
+            history: this.historyStore.getAll(),
+          });
         })
         .catch(() => {});
     }
@@ -128,12 +131,13 @@ class OfferPipelineController {
 
   resetSettings(): void {
     const defaults = this.store.reset();
-    this.setState({settings: defaults, simulateNight: false});
+    this.setState({settings: defaults});
     this.hideOverlayIfVisible();
   }
 
-  setSimulateNight(value: boolean): void {
-    this.setState({simulateNight: value});
+  clearHistory(): void {
+    const empty = this.historyStore.clear();
+    this.setState({history: empty});
   }
 
   hideOverlay(): void {
@@ -151,10 +155,10 @@ class OfferPipelineController {
 
   private handleIncomingSnapshot(snapshot: NativeScreenSnapshot): void {
     const currentSettings = this.state.settings;
-    const evalDate = buildEvaluationDate(this.state.simulateNight);
+    const now = new Date();
     const parsed = parseOfferFromTextNodes(snapshot.textNodes, {
       includePickupDistance: currentSettings.includePickupDistance,
-      detectedAtIso: evalDate.toISOString(),
+      detectedAtIso: now.toISOString(),
       rejectButtonBounds: snapshot.rejectButtonBounds ?? undefined,
     });
 
@@ -174,15 +178,31 @@ class OfferPipelineController {
       return;
     }
 
+    const evaluated = evaluateOffer(parsed, currentSettings, {now});
+    const nextHistory = this.historyStore.record({
+      offerHash: parsed.offerHash,
+      timestampMs: snapshot.timestampMs || now.getTime(),
+      light: evaluated.light,
+      rateClpPerKm: evaluated.rateClpPerKm,
+      priceClp: parsed.priceClp,
+      totalKm: parsed.totalKm,
+      isCash: parsed.isCash,
+      originText: parsed.originText,
+      destinationText: parsed.destinationText,
+      primaryReason: evaluated.primaryReason,
+      allReasons: evaluated.allReasons,
+      displayHeadline: evaluated.displayHeadline,
+      displaySubline: evaluated.displaySubline,
+      packageName: snapshot.packageName,
+    });
+
     this.setState({
       serviceConnected: true,
       liveSnapshot: snapshot,
+      history: nextHistory,
     });
 
     if (currentSettings.overlayEnabled) {
-      const evaluated = evaluateOffer(parsed, currentSettings, {
-        now: evalDate,
-      });
       this.overlayVisible = true;
       void showNativeOverlay(
         buildOverlayPayload(parsed, evaluated, {

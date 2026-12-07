@@ -84,7 +84,7 @@ describe('OverlayMapper', () => {
         ...DEFAULT_SETTINGS,
         autoRejectEnabled: true,
         redAutoRejectSeconds: 5,
-        yellowTimerMultiplier: 3,
+        yellowAutoRejectSeconds: 15,
         enableYellowAutoReject: true,
       },
       {now: new Date(2026, 10, 28, 15, 0, 0)},

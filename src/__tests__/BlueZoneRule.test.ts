@@ -58,7 +58,7 @@ describe('BlueZoneRule (Zonas Azules)', () => {
         blueZoneSurchargePercent: 75,
         autoRejectEnabled: true,
         redAutoRejectSeconds: 5,
-        yellowTimerMultiplier: 3,
+        yellowAutoRejectSeconds: 15,
         enableYellowAutoReject: true,
       },
       {now: new Date(2026, 10, 29, 15, 0, 0), blueZones: SAMPLE_BLUE_ZONES},
@@ -159,5 +159,37 @@ describe('BlueZoneRule (Zonas Azules)', () => {
       {blueZones: SAMPLE_BLUE_ZONES},
     );
     expect(disabled.matched).toBe(false);
+  });
+
+  it('marca ROJO (5s) en Zona Azul si está bajo el umbral base ($485/km < $500/km) sin tolerancia amarilla', () => {
+    const offer = parseOfferFromTextNodes(
+      [
+        'UberX',
+        'CLP1,940',
+        '3 min (1.0 km)',
+        'Mall Arauco Quilicura',
+        '7 min (3.0 km)',
+        'Calle Prueba Azul 220, Quilicura',
+        'Aceptar',
+      ],
+      {includePickupDistance: true},
+    );
+
+    const result = evaluateOffer(
+      offer,
+      {
+        ...DEFAULT_SETTINGS,
+        minRateClpPerKm: 500,
+        yellowTolerancePercent: 5,
+        blueZoneSurchargePercent: 75,
+        autoRejectEnabled: true,
+        redAutoRejectSeconds: 5,
+      },
+      {now: new Date(2026, 10, 29, 15, 0, 0), blueZones: SAMPLE_BLUE_ZONES},
+    );
+
+    expect(result.light).toBe('RED');
+    expect(result.primaryReason).toBe('LOW_RATE_PER_KM');
+    expect(result.autoRejectDelaySec).toBe(5);
   });
 });
