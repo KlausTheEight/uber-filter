@@ -47,6 +47,9 @@ class UberAccessibilityService : AccessibilityService() {
   private data class NodeWithRect(
     val node: AccessibilityNodeInfo,
     val rect: Rect,
+    val visible: Boolean,
+    val treeOrder: Int,
+    val clickable: Boolean,
   )
 
   private data class TreeScanResult(
@@ -152,7 +155,6 @@ class UberAccessibilityService : AccessibilityService() {
         return
       }
 
-      // Modo real: solo actúa sobre Uber Driver y solo si la tarjeta + botón X siguen vivos
       if (pkg != UBER_PACKAGE) {
         Log.i(TAG, "Auto-rechazo omitido fuera de Uber Driver ($pkg)")
         overlayController?.showTransientStatus("Solo activo sobre Uber Driver", 2000L)
@@ -204,77 +206,261 @@ class UberAccessibilityService : AccessibilityService() {
     roots: List<AccessibilityNodeInfo>,
     targetPackage: String,
   ): TreeScanResult {
-    val textNodes = ArrayList<String>(48)
-    val cards = ArrayList<Rect>(4)
-    val acceptButtons = ArrayList<NodeWithRect>(2)
-    val unnamedButtons = ArrayList<NodeWithRect>(8)
-    var keywordReject: NodeWithRect? = null
+    val allTextNodes = ArrayList<String>(48)
+    val cards = ArrayList<NodeWithRect>(6)
+    val acceptButtons = ArrayList<NodeWithRect>(4)
+    val unnamedCandidates = ArrayList<NodeWithRect>(16)
+    val keywordRejects = ArrayList<NodeWithRect>(4)
+    var orderCounter = 0
 
     for (root in roots) {
       traverseTree(
         node = root,
         depth = 0,
-        outTexts = textNodes,
+        outTexts = allTextNodes,
         outCards = cards,
         outAcceptButtons = acceptButtons,
-        outUnnamedButtons = unnamedButtons,
-      ) { foundKeyword ->
-        if (keywordReject == null) {
-          keywordReject = foundKeyword
-        }
-      }
+        outUnnamedCandidates = unnamedCandidates,
+        outKeywordRejects = keywordRejects,
+        nextOrder = { orderCounter++ },
+      )
     }
 
-    val geometricReject = if (targetPackage == UBER_PACKAGE) {
-      findUberGeometricRejectButton(cards, acceptButtons, unnamedButtons)
-    } else {
-      null
+    if (targetPackage != UBER_PACKAGE) {
+      val visibleKeyword = keywordRejects.firstOrNull { it.visible } ?: keywordRejects.firstOrNull()
+      return TreeScanResult(textNodes = allTextNodes, rejectNode = visibleKeyword)
     }
+
+    val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+    val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+
+    val primaryAccept = pickPrimaryAcceptButton(acceptButtons, screenW, screenH)
+    if (primaryAccept == null) {
+      val visibleKeyword = keywordRejects.firstOrNull { it.visible && isCenterOnScreen(it.rect, screenW, screenH) }
+      return TreeScanResult(textNodes = allTextNodes, rejectNode = visibleKeyword)
+    }
+
+    val primaryCard = findSingleOfferCardContainer(primaryAccept, cards, acceptButtons, screenH)
+
+    // Si hay múltiples tarjetas activas, acotamos los textos a la tarjeta frontal
+    val scopedTextNodes = if (acceptButtons.size > 1 && primaryCard != null) {
+      val cardTexts = ArrayList<String>(24)
+      collectTextsOnly(primaryCard.node, depth = 0, outTexts = cardTexts)
+      if (cardTexts.isNotEmpty()) cardTexts else allTextNodes
+    } else {
+      allTextNodes
+    }
+
+    val rejectNode = findRejectForOfferCard(
+      primaryAccept = primaryAccept,
+      primaryCardRect = primaryCard?.rect,
+      unnamedCandidates = unnamedCandidates,
+      keywordRejects = keywordRejects,
+      screenW = screenW,
+      screenH = screenH,
+    )
 
     return TreeScanResult(
-      textNodes = textNodes,
-      rejectNode = geometricReject ?: keywordReject,
+      textNodes = scopedTextNodes,
+      rejectNode = rejectNode,
     )
   }
 
-  /**
-   * Detecta el botón X de Uber por su geometría relativa a la tarjeta (CardView + botón Aceptar):
-   * un Button clickeable sin texto, casi cuadrado, en la esquina superior derecha de la tarjeta.
-   */
-  private fun findUberGeometricRejectButton(
-    cards: List<Rect>,
+  private fun pickPrimaryAcceptButton(
     acceptButtons: List<NodeWithRect>,
-    unnamedButtons: List<NodeWithRect>,
+    screenW: Int,
+    screenH: Int,
   ): NodeWithRect? {
-    val accept = acceptButtons.firstOrNull() ?: return null
+    if (acceptButtons.isEmpty()) return null
+    if (acceptButtons.size == 1) return acceptButtons.first()
 
-    val enclosingCard = cards
-      .filter { card -> card.contains(accept.rect) }
-      .minByOrNull { card -> card.width().toLong() * card.height().toLong() }
+    val onScreen = acceptButtons.filter {
+      it.visible && isCenterOnScreen(it.rect, screenW, screenH) && visibleArea(it.rect, screenW, screenH) > 0L
+    }
+    val pool = when {
+      onScreen.isNotEmpty() -> onScreen
+      else -> acceptButtons.filter { isCenterOnScreen(it.rect, screenW, screenH) }.ifEmpty { acceptButtons }
+    }
 
-    return unnamedButtons
+    if (pool.size == 1) return pool.first()
+
+    val uncovered = pool.filter { candidate ->
+      pool.none { other ->
+        other.treeOrder > candidate.treeOrder && rectsOverlapSignificantly(candidate.rect, other.rect)
+      }
+    }.ifEmpty { pool }
+
+    val maxArea = uncovered.maxOf { visibleArea(it.rect, screenW, screenH) }
+    val fullVisible = uncovered.filter { visibleArea(it.rect, screenW, screenH) >= (maxArea * 0.75).toLong() }
+      .ifEmpty { uncovered }
+
+    return fullVisible.minByOrNull { it.rect.top }
+  }
+
+  /**
+   * Localiza la tarjeta dueña del botón Aceptar/Me interesa subiendo primero por su
+   * jerarquía real de padres (evita elegir tarjetas decorativas apiladas detrás en Radar).
+   */
+  private fun findSingleOfferCardContainer(
+    primaryAccept: NodeWithRect,
+    cards: List<NodeWithRect>,
+    allAcceptButtons: List<NodeWithRect>,
+    screenH: Int,
+  ): NodeWithRect? {
+    var bestFallbackAncestor: NodeWithRect? = null
+    var parent = try {
+      primaryAccept.node.parent
+    } catch (_: Exception) {
+      null
+    }
+
+    for (step in 0 until 10) {
+      val current = parent ?: break
+      val cls = current.className?.toString() ?: ""
+      val r = Rect()
+      current.getBoundsInScreen(r)
+
+      if (!r.isEmpty && r.height() <= (screenH * 0.90f).toInt()) {
+        val acceptsInside = allAcceptButtons.count { other -> r.contains(other.rect) }
+        if (acceptsInside == 1) {
+          if (cls.endsWith("CardView", ignoreCase = true)) {
+            return NodeWithRect(current, r, current.isVisibleToUser, step, current.isClickable)
+          }
+          if (r.height() >= primaryAccept.rect.height() * 2) {
+            bestFallbackAncestor = NodeWithRect(current, r, current.isVisibleToUser, step, current.isClickable)
+          }
+        } else if (acceptsInside > 1) {
+          break
+        }
+      }
+
+      parent = try {
+        current.parent
+      } catch (_: Exception) {
+        null
+      }
+    }
+
+    // Respaldo geométrico: prioriza CardView clickeable y de mayor altura (tarjeta frontal, no borde trasero)
+    val enclosingCards = cards.filter { card ->
+      card.rect.contains(primaryAccept.rect) &&
+        allAcceptButtons.count { other -> card.rect.contains(other.rect) } == 1
+    }
+
+    val bestCard = enclosingCards
+      .sortedWith(
+        compareByDescending<NodeWithRect> { it.clickable }
+          .thenByDescending { it.rect.height() }
+          .thenBy { it.rect.top },
+      )
+      .firstOrNull()
+
+    return bestCard ?: bestFallbackAncestor
+  }
+
+  private fun findRejectForOfferCard(
+    primaryAccept: NodeWithRect,
+    primaryCardRect: Rect?,
+    unnamedCandidates: List<NodeWithRect>,
+    keywordRejects: List<NodeWithRect>,
+    screenW: Int,
+    screenH: Int,
+  ): NodeWithRect? {
+    if (primaryCardRect != null) {
+      val cardKeyword = keywordRejects
+        .filter { it.visible && primaryCardRect.contains(it.rect) && it.rect.bottom <= primaryAccept.rect.top }
+        .minByOrNull { it.rect.top }
+      if (cardKeyword != null) return cardKeyword
+    }
+
+    val geometric = unnamedCandidates
       .filter { candidate ->
         val r = candidate.rect
+        if (!candidate.visible || !isCenterOnScreen(r, screenW, screenH)) return@filter false
         val w = r.width()
         val h = r.height()
-        if (w !in 60..300 || h !in 60..300) return@filter false
+        if (w !in 48..320 || h !in 48..320) return@filter false
         val ratio = w.toFloat() / h.toFloat()
-        if (ratio < 0.65f || ratio > 1.5f) return@filter false
-        if (r.bottom >= accept.rect.top) return@filter false
+        if (ratio < 0.60f || ratio > 1.65f) return@filter false
+        if (r.bottom >= primaryAccept.rect.top) return@filter false
 
-        if (enclosingCard != null) {
-          val cardW = enclosingCard.width()
-          val cardH = enclosingCard.height()
-          enclosingCard.contains(r) &&
-            r.left >= enclosingCard.left + (cardW * 0.55f) &&
-            r.bottom <= enclosingCard.top + (cardH * 0.42f)
+        if (primaryCardRect != null) {
+          val cardW = primaryCardRect.width()
+          val cardH = primaryCardRect.height()
+          primaryCardRect.contains(r) &&
+            r.left >= primaryCardRect.left + (cardW * 0.50f) &&
+            r.bottom <= primaryCardRect.top + (cardH * 0.60f)
         } else {
-          // Respaldo si Uber cambia CardView por otro contenedor
-          val acceptMidX = (accept.rect.left + accept.rect.right) / 2
-          r.left >= acceptMidX && r.top >= accept.rect.top - 1500
+          val acceptMidX = (primaryAccept.rect.left + primaryAccept.rect.right) / 2
+          r.left >= acceptMidX && r.top >= primaryAccept.rect.top - 1400
         }
       }
       .minByOrNull { it.rect.top }
+
+    if (geometric != null) return geometric
+
+    return keywordRejects.firstOrNull {
+      it.visible && isCenterOnScreen(it.rect, screenW, screenH) && it.rect.bottom <= primaryAccept.rect.top
+    }
+  }
+
+  private fun isCenterOnScreen(r: Rect, screenW: Int, screenH: Int): Boolean {
+    val cx = r.centerX()
+    val cy = r.centerY()
+    return cx in 0..screenW && cy in 0..screenH
+  }
+
+  private fun visibleArea(r: Rect, screenW: Int, screenH: Int): Long {
+    val l = r.left.coerceIn(0, screenW)
+    val t = r.top.coerceIn(0, screenH)
+    val ri = r.right.coerceIn(0, screenW)
+    val b = r.bottom.coerceIn(0, screenH)
+    val w = (ri - l).coerceAtLeast(0).toLong()
+    val h = (b - t).coerceAtLeast(0).toLong()
+    return w * h
+  }
+
+  private fun rectsOverlapSignificantly(a: Rect, b: Rect): Boolean {
+    val interW = minOf(a.right, b.right) - maxOf(a.left, b.left)
+    val interH = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+    if (interW <= 0 || interH <= 0) return false
+    val inter = interW.toLong() * interH.toLong()
+    val areaA = a.width().toLong() * a.height().toLong()
+    val areaB = b.width().toLong() * b.height().toLong()
+    val minArea = minOf(areaA, areaB).coerceAtLeast(1L)
+    return inter.toDouble() / minArea.toDouble() > 0.35
+  }
+
+  private fun collectTextsOnly(
+    node: AccessibilityNodeInfo?,
+    depth: Int,
+    outTexts: MutableList<String>,
+  ) {
+    if (node == null || depth > MAX_TREE_DEPTH || outTexts.size >= MAX_TEXT_NODES) return
+
+    val text = node.text?.toString()?.trim()
+    val contentDesc = node.contentDescription?.toString()?.trim()
+    val effectiveText = if (!text.isNullOrEmpty()) text else contentDesc
+    if (!effectiveText.isNullOrEmpty()) {
+      effectiveText.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .forEach { line ->
+          if (outTexts.size < MAX_TEXT_NODES) {
+            outTexts.add(line)
+          }
+        }
+    }
+
+    val childCount = node.childCount
+    for (i in 0 until childCount) {
+      val child = try {
+        node.getChild(i)
+      } catch (_: Exception) {
+        null
+      } ?: continue
+      collectTextsOnly(child, depth + 1, outTexts)
+    }
   }
 
   private fun resolveTargetPackage(event: AccessibilityEvent): String? {
@@ -340,18 +526,22 @@ class UberAccessibilityService : AccessibilityService() {
     node: AccessibilityNodeInfo?,
     depth: Int,
     outTexts: MutableList<String>,
-    outCards: MutableList<Rect>,
+    outCards: MutableList<NodeWithRect>,
     outAcceptButtons: MutableList<NodeWithRect>,
-    outUnnamedButtons: MutableList<NodeWithRect>,
-    onKeywordReject: (NodeWithRect) -> Unit,
+    outUnnamedCandidates: MutableList<NodeWithRect>,
+    outKeywordRejects: MutableList<NodeWithRect>,
+    nextOrder: () -> Int,
   ) {
     if (node == null || depth > MAX_TREE_DEPTH || outTexts.size >= MAX_TEXT_NODES) {
       return
     }
 
+    val order = nextOrder()
     val text = node.text?.toString()?.trim()
     val contentDesc = node.contentDescription?.toString()?.trim()
     val className = node.className?.toString() ?: ""
+    val viewId = node.viewIdResourceName?.lowercase() ?: ""
+    val visible = node.isVisibleToUser
 
     val effectiveText = if (!text.isNullOrEmpty()) text else contentDesc
     if (!effectiveText.isNullOrEmpty()) {
@@ -369,7 +559,7 @@ class UberAccessibilityService : AccessibilityService() {
       val cardRect = Rect()
       node.getBoundsInScreen(cardRect)
       if (!cardRect.isEmpty) {
-        outCards.add(cardRect)
+        outCards.add(NodeWithRect(node, cardRect, visible, order, node.isClickable))
       }
     }
 
@@ -381,18 +571,23 @@ class UberAccessibilityService : AccessibilityService() {
         val lowerDesc = contentDesc?.lowercase()
 
         if (lowerText != null && lowerText in ACCEPT_KEYWORDS) {
-          outAcceptButtons.add(NodeWithRect(node, rect))
+          outAcceptButtons.add(NodeWithRect(node, rect, visible, order, true))
         } else if (
           (lowerText != null && lowerText in REJECT_KEYWORDS) ||
           (lowerDesc != null && REJECT_KEYWORDS.any { kw -> lowerDesc.contains(kw) })
         ) {
-          onKeywordReject(NodeWithRect(node, rect))
+          outKeywordRejects.add(NodeWithRect(node, rect, visible, order, true))
         } else if (
-          className.contains("Button", ignoreCase = true) &&
+          !viewId.contains("map_marker") &&
           text.isNullOrEmpty() &&
-          contentDesc.isNullOrEmpty()
+          contentDesc.isNullOrEmpty() &&
+          (
+            className.contains("Button", ignoreCase = true) ||
+              className.contains("Image", ignoreCase = true) ||
+              (node.childCount <= 2 && rect.width() in 48..320 && rect.height() in 48..320)
+          )
         ) {
-          outUnnamedButtons.add(NodeWithRect(node, rect))
+          outUnnamedCandidates.add(NodeWithRect(node, rect, visible, order, true))
         }
       }
     }
@@ -410,8 +605,9 @@ class UberAccessibilityService : AccessibilityService() {
         outTexts = outTexts,
         outCards = outCards,
         outAcceptButtons = outAcceptButtons,
-        outUnnamedButtons = outUnnamedButtons,
-        onKeywordReject = onKeywordReject,
+        outUnnamedCandidates = outUnnamedCandidates,
+        outKeywordRejects = outKeywordRejects,
+        nextOrder = nextOrder,
       )
     }
   }
