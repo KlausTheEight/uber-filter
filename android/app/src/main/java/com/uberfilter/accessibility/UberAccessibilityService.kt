@@ -7,6 +7,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Log
+import android.util.TypedValue
+import com.uberfilter.BuildConfig
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -19,11 +21,11 @@ class UberAccessibilityService : AccessibilityService() {
     private const val MAX_TREE_DEPTH = 30
     private const val MAX_TEXT_NODES = 120
 
-    private val ALLOWED_PACKAGES = setOf(
-      UBER_PACKAGE,
-      "com.miui.notes",
-      "com.google.android.keep",
-    )
+    private val ALLOWED_PACKAGES = if (BuildConfig.DEBUG) {
+      setOf(UBER_PACKAGE, "com.miui.notes", "com.google.android.keep")
+    } else {
+      setOf(UBER_PACKAGE)
+    }
 
     private val ACCEPT_KEYWORDS = setOf(
       "aceptar",
@@ -122,10 +124,12 @@ class UberAccessibilityService : AccessibilityService() {
 
       AccessibilityEventBus.publish(snapshot)
 
-      Log.d(
-        TAG,
-        "Captura [$targetPkg] (win=${roots.size}, nodos=${scan.textNodes.size}) rejectBounds=$rejectBounds -> ${scan.textNodes}",
-      )
+      if (BuildConfig.DEBUG) {
+        Log.d(
+          TAG,
+          "Captura [$targetPkg] (win=${roots.size}, nodos=${scan.textNodes.size}) rejectBounds=$rejectBounds -> ${scan.textNodes}",
+        )
+      }
     } catch (e: Exception) {
       Log.w(TAG, "Evento descartado de forma segura: ${e.message}")
     }
@@ -386,7 +390,9 @@ class UberAccessibilityService : AccessibilityService() {
         if (!candidate.visible || !isCenterOnScreen(r, screenW, screenH)) return@filter false
         val w = r.width()
         val h = r.height()
-        if (w !in 48..320 || h !in 48..320) return@filter false
+        val minPx = dp(18)
+        val maxPx = dp(120)
+        if (w !in minPx..maxPx || h !in minPx..maxPx) return@filter false
         val ratio = w.toFloat() / h.toFloat()
         if (ratio < 0.60f || ratio > 1.65f) return@filter false
         if (r.bottom >= primaryAccept.rect.top) return@filter false
@@ -591,7 +597,7 @@ class UberAccessibilityService : AccessibilityService() {
           (
             className.contains("Button", ignoreCase = true) ||
               className.contains("Image", ignoreCase = true) ||
-              (node.childCount <= 2 && rect.width() in 48..320 && rect.height() in 48..320)
+              (node.childCount <= 2 && rect.width() in dp(18)..dp(120) && rect.height() in dp(18)..dp(120))
           )
         ) {
           outUnnamedCandidates.add(NodeWithRect(node, rect, visible, order, true))
@@ -618,6 +624,13 @@ class UberAccessibilityService : AccessibilityService() {
       )
     }
   }
+
+  private fun dp(value: Int): Int =
+    TypedValue.applyDimension(
+      TypedValue.COMPLEX_UNIT_DIP,
+      value.toFloat(),
+      resources.displayMetrics,
+    ).toInt()
 
   override fun onInterrupt() {
     Log.w(TAG, "Servicio interrumpido por el sistema")

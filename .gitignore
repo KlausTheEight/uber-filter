@@ -79,3 +79,10 @@ yarn-error.log
 android/app/build/
 android/.gradle/
 *.apk
+
+# UberFilter local cache, logs & release signing
+scripts/.cache/
+*.log
+android/keystore.properties
+android/app/uberfilter-release.keystore
+*.jks

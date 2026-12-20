@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import com.uberfilter.BuildConfig
 import org.json.JSONObject
 import java.text.Normalizer
 
@@ -72,7 +73,9 @@ class UberNotificationListenerService : NotificationListenerService() {
 
       val (title, body) = extractTitleAndBody(notification.extras)
       if (isNoise(title, body)) {
-        Log.d(TAG, "Notificación descartada como ruido: title='$title' body='$body'")
+        if (BuildConfig.DEBUG) {
+          Log.d(TAG, "Notificación descartada como ruido: title='$title' body='$body'")
+        }
         return
       }
 
