@@ -60,6 +60,7 @@ class UberAccessibilityService : AccessibilityService() {
   private var lastExtractElapsedMs: Long = 0L
   private var lastSignature: String = ""
   private var overlayController: OverlayBannerController? = null
+  private var alertController: AlertBannerController? = null
 
   override fun onServiceConnected() {
     super.onServiceConnected()
@@ -70,6 +71,12 @@ class UberAccessibilityService : AccessibilityService() {
     AccessibilityEventBus.registerOverlayHandlers(
       onShow = { payload -> controller.show(payload) },
       onHide = { controller.hide() },
+    )
+    val alertCtrl = AlertBannerController(this)
+    alertController = alertCtrl
+    AccessibilityEventBus.registerAlertHandlers(
+      onShow = { payload -> alertCtrl.show(payload) },
+      onHide = { alertCtrl.hide() },
     )
     AccessibilityEventBus.isServiceConnected = true
     Log.i(TAG, "Servicio conectado (a11yTool=true + overlay + autoReject listo)")
@@ -632,5 +639,8 @@ class UberAccessibilityService : AccessibilityService() {
     AccessibilityEventBus.clearOverlayHandlers()
     overlayController?.hide()
     overlayController = null
+    AccessibilityEventBus.clearAlertHandlers()
+    alertController?.hide()
+    alertController = null
   }
 }

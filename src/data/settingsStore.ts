@@ -25,6 +25,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   enableYellowAutoReject: true,
 
   cashFilterEnabled: true,
+  chatAlertEnabled: true,
+  chatAlertSoundEnabled: true,
 
   destinationChangeAlertEnabled: true,
   maxAllowedDeltaKm: 2.0,

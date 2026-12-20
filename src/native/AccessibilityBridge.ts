@@ -19,6 +19,14 @@ interface UberAccessibilityNativeModule {
   removeStorageItem(key: string): Promise<boolean>;
   showOverlay(payload: OverlayDisplayPayload): Promise<boolean>;
   hideOverlay(): void;
+  isNotificationListenerEnabled(): Promise<boolean>;
+  openNotificationListenerSettings(): void;
+  showPersistentAlert(
+    title: string,
+    message: string,
+    playSound: boolean,
+  ): Promise<boolean>;
+  hidePersistentAlert(): void;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }
@@ -94,4 +102,30 @@ export function subscribeToScreenSnapshots(
     },
   );
   return () => subscription.remove();
+}
+
+export async function isNotificationListenerEnabled(): Promise<boolean> {
+  if (!nativeModule) {
+    return false;
+  }
+  return nativeModule.isNotificationListenerEnabled();
+}
+
+export function openNotificationListenerSettings(): void {
+  nativeModule?.openNotificationListenerSettings();
+}
+
+export async function showPersistentAlert(
+  title: string,
+  message: string,
+  playSound: boolean,
+): Promise<boolean> {
+  if (!nativeModule) {
+    return false;
+  }
+  return nativeModule.showPersistentAlert(title, message, playSound);
+}
+
+export function hidePersistentAlert(): void {
+  nativeModule?.hidePersistentAlert();
 }

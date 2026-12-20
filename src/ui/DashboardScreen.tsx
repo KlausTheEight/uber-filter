@@ -23,7 +23,9 @@ import {evaluateOffer, formatRuleReason} from '../domain/RulesEngine';
 import {TrafficLight} from '../domain/types';
 import {
   openAccessibilitySettings,
+  openNotificationListenerSettings,
   showNativeOverlay,
+  showPersistentAlert,
 } from '../native/AccessibilityBridge';
 import {offerPipeline, PipelineState} from '../runtime/OfferPipeline';
 import {SIMULATOR_PRESETS} from './OfferSimulatorPresets';
@@ -84,7 +86,13 @@ export function DashboardScreen(): React.JSX.Element {
     };
   }, []);
 
-  const {settings, serviceConnected, liveSnapshot, history} = pipelineState;
+  const {
+    settings,
+    serviceConnected,
+    notificationListenerEnabled,
+    liveSnapshot,
+    history,
+  } = pipelineState;
 
   const redZonesSummary = useMemo(() => getRedZonesSummary(), []);
   const blueZonesSummary = useMemo(() => getBlueZonesSummary(), []);
@@ -134,6 +142,14 @@ export function DashboardScreen(): React.JSX.Element {
     }
     return parts.join(' · ');
   }, [settings, primaryBlueZoneName]);
+
+  const handleTestChatAlert = (): void => {
+    void showPersistentAlert(
+      'Sofía · Chat Uber',
+      'Hola, estoy saliendo del portón azul con una maleta, dame 1 minuto porfa.',
+      settings.chatAlertSoundEnabled,
+    );
+  };
 
   const handleTestOverlay = (): void => {
     void showNativeOverlay(
@@ -381,13 +397,22 @@ export function DashboardScreen(): React.JSX.Element {
             {/* Controles exclusivos del Simulador */}
             {activeTab === 'SIMULATOR' && (
               <>
-                <TouchableOpacity
-                  style={styles.overlayActionPrimary}
-                  onPress={handleTestOverlay}>
-                  <Text style={styles.overlayActionText}>
-                    Probar Overlay flotante (Dry-Run)
-                  </Text>
-                </TouchableOpacity>
+                <View style={styles.simActionsRow}>
+                  <TouchableOpacity
+                    style={[styles.overlayActionPrimary, styles.simActionHalf]}
+                    onPress={handleTestOverlay}>
+                    <Text style={styles.overlayActionText}>
+                      Probar Semáforo
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.alertTestBtn, styles.simActionHalf]}
+                    onPress={handleTestChatAlert}>
+                    <Text style={styles.overlayActionText}>
+                      Probar Aviso Chat
+                    </Text>
+                  </TouchableOpacity>
+                </View>
 
                 <Text style={styles.sectionTitle}>Simular tarjeta Uber</Text>
                 <View style={styles.presetsGrid}>
@@ -565,6 +590,75 @@ export function DashboardScreen(): React.JSX.Element {
                       </View>
                     </>
                   )}
+                </>
+              )}
+            </View>
+
+            {/* Sección Alertas de Chat y Avisos */}
+            <Text style={styles.sectionTitle}>Alertas de chat y avisos</Text>
+            <View style={styles.panel}>
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>Acceso a notificaciones</Text>
+                  <Text style={styles.rowHint}>
+                    {notificationListenerEnabled
+                      ? 'Activo · Captura mensajes y avisos de Uber'
+                      : 'Pendiente · Toca ACTIVAR para leer avisos de Uber'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={[
+                    styles.statusPill,
+                    notificationListenerEnabled
+                      ? styles.statusOn
+                      : styles.statusOff,
+                  ]}
+                  onPress={openNotificationListenerSettings}>
+                  <Text style={styles.statusPillText}>
+                    {notificationListenerEnabled ? 'ACTIVO' : 'ACTIVAR'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>
+                    Tarjeta persistente de mensajes
+                  </Text>
+                  <Text style={styles.rowHint}>
+                    Permanece visible sobre Waze/Uber hasta tocar ENTENDIDO
+                  </Text>
+                </View>
+                <Switch
+                  value={settings.chatAlertEnabled}
+                  onValueChange={val =>
+                    offerPipeline.updateSettings({chatAlertEnabled: val})
+                  }
+                />
+              </View>
+
+              {settings.chatAlertEnabled && (
+                <>
+                  <View style={styles.divider} />
+
+                  <View style={styles.row}>
+                    <View style={styles.rowTextWrap}>
+                      <Text style={styles.rowLabel}>Sonido al recibir aviso</Text>
+                      <Text style={styles.rowHint}>
+                        Emite un doble tono corto con cada mensaje nuevo
+                      </Text>
+                    </View>
+                    <Switch
+                      value={settings.chatAlertSoundEnabled}
+                      onValueChange={val =>
+                        offerPipeline.updateSettings({
+                          chatAlertSoundEnabled: val,
+                        })
+                      }
+                    />
+                  </View>
                 </>
               )}
             </View>
@@ -901,12 +995,27 @@ const styles = StyleSheet.create({
   modeBtnTextActive: {
     color: '#FFFFFF',
   },
+  simActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 16,
+  },
+  simActionHalf: {
+    flex: 1,
+    marginBottom: 0,
+  },
   overlayActionPrimary: {
     backgroundColor: '#0284C7',
     borderRadius: 10,
     paddingVertical: 10,
     alignItems: 'center',
     marginBottom: 16,
+  },
+  alertTestBtn: {
+    backgroundColor: '#6D28D9',
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
   },
   overlayActionText: {
     color: '#FFFFFF',

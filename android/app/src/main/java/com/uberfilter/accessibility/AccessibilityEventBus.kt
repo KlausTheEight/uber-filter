@@ -27,9 +27,19 @@ data class OverlayPayload(
   val targetPackage: String,
 )
 
+data class PersistentAlertPayload(
+  val title: String,
+  val message: String,
+  val timestampMs: Long,
+  val playSound: Boolean,
+)
+
 object AccessibilityEventBus {
   @Volatile
   var isServiceConnected: Boolean = false
+
+  @Volatile
+  var isNotificationListenerConnected: Boolean = false
 
   @Volatile
   var lastSnapshot: ScreenSnapshot? = null
@@ -42,6 +52,12 @@ object AccessibilityEventBus {
 
   @Volatile
   private var overlayHideHandler: (() -> Unit)? = null
+
+  @Volatile
+  private var alertShowHandler: ((PersistentAlertPayload) -> Unit)? = null
+
+  @Volatile
+  private var alertHideHandler: (() -> Unit)? = null
 
   fun setListener(newListener: ((ScreenSnapshot) -> Unit)?) {
     listener = newListener
@@ -73,5 +89,28 @@ object AccessibilityEventBus {
 
   fun hideOverlay() {
     overlayHideHandler?.invoke()
+  }
+
+  fun registerAlertHandlers(
+    onShow: (PersistentAlertPayload) -> Unit,
+    onHide: () -> Unit,
+  ) {
+    alertShowHandler = onShow
+    alertHideHandler = onHide
+  }
+
+  fun clearAlertHandlers() {
+    alertShowHandler = null
+    alertHideHandler = null
+  }
+
+  fun showAlert(payload: PersistentAlertPayload): Boolean {
+    val handler = alertShowHandler ?: return false
+    handler.invoke(payload)
+    return true
+  }
+
+  fun hideAlert() {
+    alertHideHandler?.invoke()
   }
 }

@@ -30,6 +30,8 @@ export interface AppSettings {
 
   // CU-05: Efectivo por Horario
   cashFilterEnabled: boolean;
+  chatAlertEnabled: boolean;
+  chatAlertSoundEnabled: boolean;
   rejectCashAllDay?: boolean;
   cashRejectStartTime?: string; // Formato "HH:mm"
   cashRejectEndTime?: string; // Formato "HH:mm"

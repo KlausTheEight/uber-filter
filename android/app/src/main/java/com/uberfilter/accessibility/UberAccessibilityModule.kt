@@ -116,6 +116,48 @@ class UberAccessibilityModule(
   }
 
   @ReactMethod
+  fun isNotificationListenerEnabled(promise: Promise) {
+    val enabledListeners = Settings.Secure.getString(
+      reactContext.contentResolver,
+      "enabled_notification_listeners",
+    ) ?: ""
+    val enabled = enabledListeners.contains(reactContext.packageName) ||
+      AccessibilityEventBus.isNotificationListenerConnected
+    promise.resolve(enabled)
+  }
+
+  @ReactMethod
+  fun openNotificationListenerSettings() {
+    val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    reactContext.startActivity(intent)
+  }
+
+  @ReactMethod
+  fun showPersistentAlert(
+    title: String,
+    message: String,
+    playSound: Boolean,
+    promise: Promise,
+  ) {
+    val shown = AccessibilityEventBus.showAlert(
+      PersistentAlertPayload(
+        title = title,
+        message = message,
+        timestampMs = System.currentTimeMillis(),
+        playSound = playSound,
+      ),
+    )
+    promise.resolve(shown)
+  }
+
+  @ReactMethod
+  fun hidePersistentAlert() {
+    AccessibilityEventBus.hideAlert()
+  }
+
+  @ReactMethod
   fun addListener(eventName: String) {
     // Requerido por NativeEventEmitter
   }

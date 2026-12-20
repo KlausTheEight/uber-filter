@@ -18,6 +18,7 @@ import {
   getLastScreenSnapshot,
   hideNativeOverlay,
   isAccessibilityServiceEnabled,
+  isNotificationListenerEnabled,
   isNativeBridgeAvailable,
   NativeScreenSnapshot,
   showNativeOverlay,
@@ -27,6 +28,7 @@ import {
 export interface PipelineState {
   settings: AppSettings;
   serviceConnected: boolean;
+  notificationListenerEnabled: boolean;
   liveSnapshot: NativeScreenSnapshot | null;
   history: OfferHistoryEntry[];
 }
@@ -53,6 +55,7 @@ class OfferPipelineController {
     this.state = {
       settings: this.store.getAll(),
       serviceConnected: false,
+      notificationListenerEnabled: false,
       liveSnapshot: null,
       history: this.historyStore.getAll(),
     };
@@ -98,12 +101,16 @@ class OfferPipelineController {
     if (!isNativeBridgeAvailable()) {
       return;
     }
-    const [enabled, last] = await Promise.all([
+    const [enabled, notifEnabled, last] = await Promise.all([
       isAccessibilityServiceEnabled(),
+      isNotificationListenerEnabled(),
       getLastScreenSnapshot(),
     ]);
 
-    const patch: Partial<PipelineState> = {serviceConnected: enabled};
+    const patch: Partial<PipelineState> = {
+      serviceConnected: enabled,
+      notificationListenerEnabled: notifEnabled,
+    };
     if (last) {
       const parsed = parseOfferFromTextNodes(last.textNodes, {
         includePickupDistance: this.state.settings.includePickupDistance,
