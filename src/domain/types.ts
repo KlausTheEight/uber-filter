@@ -17,6 +17,9 @@ export interface AppSettings {
 
   // CU-03: Semáforo Tarifario
   minRateClpPerKm: number;
+  minRateClpPerHour: number;
+  shortTripLimitMinutes: number;
+  mediumTripLimitMinutes: number;
   yellowTolerancePercent: number;
   includePickupDistance: boolean;
 
@@ -42,6 +45,9 @@ export interface AppSettings {
   maxAllowedDeltaPercent: number;
   alarmVolumePercent: number;
 }
+
+export type TripDurationTier = 'S' | 'M' | 'L' | 'UNKNOWN';
+export type MetricTone = 'GREEN' | 'YELLOW' | 'BLUE' | 'RED' | 'NEUTRAL';
 
 export type TrafficLight = 'GREEN' | 'YELLOW' | 'BLUE' | 'RED' | 'UNKNOWN';
 
@@ -71,6 +77,9 @@ export interface ParsedOffer {
   pickupKm: number | null;
   tripKm: number | null;
   totalKm: number | null;
+  pickupMinutes?: number | null;
+  tripMinutes?: number | null;
+  totalMinutes?: number | null;
   isCash: boolean;
   originText: string | null;
   destinationText: string | null;
@@ -81,6 +90,12 @@ export interface EvaluationResult {
   offerHash: string;
   light: TrafficLight;
   rateClpPerKm: number | null;
+  rateClpPerHour?: number | null;
+  totalMinutes?: number | null;
+  durationTier?: TripDurationTier;
+  tariffTone?: MetricTone;
+  hourlyTone?: MetricTone;
+  durationTone?: MetricTone;
   primaryReason: RuleReasonCode;
   allReasons: RuleReasonCode[];
   displayHeadline: string;

@@ -20,7 +20,7 @@ import {
 } from '../domain/rules/BlueZoneRule';
 import {getRedZonesSummary} from '../domain/rules/RedZoneRule';
 import {evaluateOffer, formatRuleReason} from '../domain/RulesEngine';
-import {TrafficLight} from '../domain/types';
+import {MetricTone, TrafficLight} from '../domain/types';
 import {
   openAccessibilitySettings,
   openNotificationListenerSettings,
@@ -34,13 +34,49 @@ type DashboardTab = 'LIVE' | 'HISTORY' | 'SIMULATOR';
 
 const LIGHT_THEME: Record<
   TrafficLight,
-  {cardBg: string; badgeBg: string; label: string}
+  {accent: string; badgeBg: string; label: string}
 > = {
-  GREEN: {cardBg: '#15803D', badgeBg: '#166534', label: 'VERDE'},
-  YELLOW: {cardBg: '#A16207', badgeBg: '#854D0E', label: 'AMARILLO'},
-  BLUE: {cardBg: '#1D4ED8', badgeBg: '#1E3A8A', label: 'AZUL'},
-  RED: {cardBg: '#B91C1C', badgeBg: '#991B1B', label: 'ROJO'},
-  UNKNOWN: {cardBg: '#334155', badgeBg: '#1E293B', label: 'REVISAR'},
+  GREEN: {accent: '#22C55E', badgeBg: '#15803D', label: 'VERDE'},
+  YELLOW: {accent: '#EAB308', badgeBg: '#A16207', label: 'AMARILLO'},
+  BLUE: {accent: '#3B82F6', badgeBg: '#1D4ED8', label: 'AZUL'},
+  RED: {accent: '#EF4444', badgeBg: '#B91C1C', label: 'ROJO'},
+  UNKNOWN: {accent: '#64748B', badgeBg: '#334155', label: 'REVISAR'},
+};
+
+const TONE_THEME: Record<
+  MetricTone,
+  {bg: string; border: string; value: string; label: string}
+> = {
+  GREEN: {
+    bg: 'rgba(21, 128, 61, 0.24)',
+    border: '#22C55E',
+    value: '#86EFAC',
+    label: '#BBF7D0',
+  },
+  YELLOW: {
+    bg: 'rgba(161, 98, 7, 0.28)',
+    border: '#EAB308',
+    value: '#FDE047',
+    label: '#FEF08A',
+  },
+  BLUE: {
+    bg: 'rgba(29, 78, 216, 0.28)',
+    border: '#3B82F6',
+    value: '#93C5FD',
+    label: '#BFDBFE',
+  },
+  RED: {
+    bg: 'rgba(185, 28, 28, 0.28)',
+    border: '#EF4444',
+    value: '#FCA5A5',
+    label: '#FECACA',
+  },
+  NEUTRAL: {
+    bg: 'rgba(51, 65, 85, 0.45)',
+    border: '#475569',
+    value: '#E2E8F0',
+    label: '#94A3B8',
+  },
 };
 
 function formatTimeShort(timestampMs: number): string {
@@ -51,12 +87,19 @@ function formatTimeShort(timestampMs: number): string {
   });
 }
 
-function formatClpSimple(value: number | null): string {
-  if (value === null) {
+function formatClpSimple(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
     return 'n/d';
   }
   const rounded = Math.round(value);
   return `$${rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
+}
+
+function formatClpCompactHour(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return '--/h';
+  }
+  return `${formatClpSimple(value)}/h`;
 }
 
 export function DashboardScreen(): React.JSX.Element {
@@ -123,15 +166,19 @@ export function DashboardScreen(): React.JSX.Element {
   }, [activeTextNodes, settings, activeTab, liveSnapshot]);
 
   const theme = LIGHT_THEME[evaluation.light];
+  const tariffChip = TONE_THEME[evaluation.tariffTone ?? 'NEUTRAL'];
+  const hourlyChip = TONE_THEME[evaluation.hourlyTone ?? 'NEUTRAL'];
+  const durationChip = TONE_THEME[evaluation.durationTone ?? 'NEUTRAL'];
+
   const liveCapturedAt = liveSnapshot
     ? formatTimeShort(liveSnapshot.timestampMs)
     : null;
 
   const headerSubtitle = useMemo(() => {
-    const parts = [`Mín $${settings.minRateClpPerKm}/km`];
-    if (settings.blueZonesEnabled) {
-      parts.push(`${primaryBlueZoneName} +${settings.blueZoneSurchargePercent}%`);
-    }
+    const parts = [
+      `Mín $${settings.minRateClpPerKm}/km`,
+      `Ref $${Math.round(settings.minRateClpPerHour / 1000)}k/h`,
+    ];
     if (settings.autoRejectEnabled) {
       const slowPart = settings.enableYellowAutoReject
         ? `/${settings.yellowAutoRejectSeconds}s`
@@ -141,7 +188,32 @@ export function DashboardScreen(): React.JSX.Element {
       parts.push('Auto OFF');
     }
     return parts.join(' · ');
-  }, [settings, primaryBlueZoneName]);
+  }, [settings]);
+
+  const durationMainLabel = useMemo(() => {
+    const mins = evaluation.totalMinutes;
+    const tier = evaluation.durationTier ?? 'UNKNOWN';
+    if (mins === null || mins === undefined) {
+      return '-- min';
+    }
+    return tier !== 'UNKNOWN' ? `${tier} · ${mins}m` : `${mins} min`;
+  }, [evaluation.totalMinutes, evaluation.durationTier]);
+
+  const durationSubLabel = useMemo(() => {
+    if (offer.pickupMinutes != null && offer.tripMinutes != null) {
+      return `Rec ${offer.pickupMinutes} + ${offer.tripMinutes}m`;
+    }
+    if (evaluation.durationTier === 'S') {
+      return 'Viaje corto';
+    }
+    if (evaluation.durationTier === 'M') {
+      return 'Viaje mediano';
+    }
+    if (evaluation.durationTier === 'L') {
+      return 'Viaje largo';
+    }
+    return 'Duración';
+  }, [offer.pickupMinutes, offer.tripMinutes, evaluation.durationTier]);
 
   const handleTestChatAlert = (): void => {
     void showPersistentAlert(
@@ -202,15 +274,25 @@ export function DashboardScreen(): React.JSX.Element {
   const renderHistoryCard = (item: OfferHistoryEntry) => {
     const itemTheme = LIGHT_THEME[item.light];
     const reasons = item.allReasons.map(formatRuleReason).join(' · ');
+    const durTone = TONE_THEME[item.durationTone ?? 'NEUTRAL'];
+    const hrTone = TONE_THEME[item.hourlyTone ?? 'NEUTRAL'];
+    const hasDuration =
+      item.totalMinutes !== null && item.totalMinutes !== undefined;
+    const tierPrefix =
+      item.durationTier && item.durationTier !== 'UNKNOWN'
+        ? `${item.durationTier} · `
+        : '';
+
     return (
       <View
         key={`${item.offerHash}_${item.timestampMs}`}
         style={[
           styles.historyCard,
-          {borderLeftColor: itemTheme.cardBg},
+          {borderLeftColor: itemTheme.accent},
         ]}>
         <View style={styles.historyHeader}>
-          <View style={[styles.historyBadge, {backgroundColor: itemTheme.cardBg}]}>
+          <View
+            style={[styles.historyBadge, {backgroundColor: itemTheme.badgeBg}]}>
             <Text style={styles.historyBadgeText}>{itemTheme.label}</Text>
           </View>
           <Text style={styles.historyRate}>
@@ -218,16 +300,35 @@ export function DashboardScreen(): React.JSX.Element {
               ? `${formatClpSimple(item.rateClpPerKm)}/km`
               : 'Sin tarifa'}
           </Text>
+          {hasDuration && (
+            <View
+              style={[
+                styles.historyPill,
+                {backgroundColor: durTone.bg, borderColor: durTone.border},
+              ]}>
+              <Text style={[styles.historyPillText, {color: durTone.value}]}>
+                {tierPrefix}
+                {item.totalMinutes}m
+              </Text>
+            </View>
+          )}
           <Text style={styles.historyTime}>
             {formatTimeShort(item.timestampMs)}
           </Text>
         </View>
 
-        <Text style={styles.historyMeta}>
-          {formatClpSimple(item.priceClp)} ·{' '}
-          {item.totalKm !== null ? `${item.totalKm} km` : 'km n/d'} ·{' '}
-          {item.isCash ? 'Efectivo' : 'Tarjeta'}
-        </Text>
+        <View style={styles.historyMetaRow}>
+          <Text style={styles.historyMeta}>
+            {formatClpSimple(item.priceClp)} ·{' '}
+            {item.totalKm !== null ? `${item.totalKm} km` : 'km n/d'} ·{' '}
+            {item.isCash ? 'Efectivo' : 'Tarjeta'}
+          </Text>
+          {item.rateClpPerHour != null && (
+            <Text style={[styles.historyHourly, {color: hrTone.value}]}>
+              {formatClpCompactHour(item.rateClpPerHour)}
+            </Text>
+          )}
+        </View>
 
         {item.originText && (
           <Text style={styles.historyAddr} numberOfLines={1}>
@@ -243,6 +344,8 @@ export function DashboardScreen(): React.JSX.Element {
       </View>
     );
   };
+
+  const isWaitingLive = activeTab === 'LIVE' && !liveSnapshot;
 
   return (
     <View style={styles.root}>
@@ -338,8 +441,8 @@ export function DashboardScreen(): React.JSX.Element {
                 <Text style={styles.emptyTitle}>Sin ofertas registradas</Text>
                 <Text style={styles.emptyHint}>
                   Las solicitudes que recibas en Uber Driver quedarán guardadas
-                  aquí (máximo 20) para que puedas revisar calles y tarifas al
-                  terminar tu turno.
+                  aquí (máximo 20) para que puedas revisar calles, tarifas y
+                  duraciones al terminar tu turno.
                 </Text>
               </View>
             ) : (
@@ -348,11 +451,25 @@ export function DashboardScreen(): React.JSX.Element {
           </View>
         ) : (
           <>
-            {/* Tarjeta Semáforo */}
-            <View style={[styles.lightCard, {backgroundColor: theme.cardBg}]}>
+            {/* Tarjeta HUD Semáforo */}
+            <View
+              style={[
+                styles.hudCard,
+                {borderLeftColor: isWaitingLive ? '#475569' : theme.accent},
+              ]}>
               <View style={styles.lightCardHeader}>
-                <View style={[styles.badge, {backgroundColor: theme.badgeBg}]}>
-                  <Text style={styles.badgeText}>{theme.label}</Text>
+                <View
+                  style={[
+                    styles.badge,
+                    {
+                      backgroundColor: isWaitingLive
+                        ? '#334155'
+                        : theme.badgeBg,
+                    },
+                  ]}>
+                  <Text style={styles.badgeText}>
+                    {isWaitingLive ? 'EN ESPERA' : theme.label}
+                  </Text>
                 </View>
                 {activeTab === 'LIVE' && liveCapturedAt ? (
                   <Text style={styles.clockBadge}>{liveCapturedAt}</Text>
@@ -362,15 +479,74 @@ export function DashboardScreen(): React.JSX.Element {
               </View>
 
               <Text style={styles.headline}>
-                {activeTab === 'LIVE' && !liveSnapshot
-                  ? 'ESPERANDO OFERTA'
-                  : evaluation.displayHeadline}
+                {isWaitingLive ? 'ESPERANDO OFERTA' : evaluation.displayHeadline}
               </Text>
               <Text style={styles.subline}>
-                {activeTab === 'LIVE' && !liveSnapshot
+                {isWaitingLive
                   ? 'Conéctate en Uber Driver para evaluar ofertas en vivo'
                   : evaluation.displaySubline}
               </Text>
+
+              {/* 3 Chips KPI independientes */}
+              <View style={styles.kpiRow}>
+                <View
+                  style={[
+                    styles.kpiChip,
+                    {
+                      backgroundColor: tariffChip.bg,
+                      borderColor: tariffChip.border,
+                    },
+                  ]}>
+                  <Text
+                    style={[styles.kpiValue, {color: tariffChip.value}]}
+                    numberOfLines={1}>
+                    {evaluation.rateClpPerKm !== null
+                      ? `${formatClpSimple(evaluation.rateClpPerKm)}/km`
+                      : '--/km'}
+                  </Text>
+                  <Text style={[styles.kpiLabel, {color: tariffChip.label}]}>
+                    Tarifa km
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.kpiChip,
+                    {
+                      backgroundColor: hourlyChip.bg,
+                      borderColor: hourlyChip.border,
+                    },
+                  ]}>
+                  <Text
+                    style={[styles.kpiValue, {color: hourlyChip.value}]}
+                    numberOfLines={1}>
+                    {formatClpCompactHour(evaluation.rateClpPerHour)}
+                  </Text>
+                  <Text style={[styles.kpiLabel, {color: hourlyChip.label}]}>
+                    Proy. hora
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.kpiChip,
+                    {
+                      backgroundColor: durationChip.bg,
+                      borderColor: durationChip.border,
+                    },
+                  ]}>
+                  <Text
+                    style={[styles.kpiValue, {color: durationChip.value}]}
+                    numberOfLines={1}>
+                    {durationMainLabel}
+                  </Text>
+                  <Text
+                    style={[styles.kpiLabel, {color: durationChip.label}]}
+                    numberOfLines={1}>
+                    {durationSubLabel}
+                  </Text>
+                </View>
+              </View>
 
               <View style={styles.metricsRow}>
                 <Text style={styles.metricText}>
@@ -384,9 +560,11 @@ export function DashboardScreen(): React.JSX.Element {
                 </Text>
               </View>
 
-              <Text style={styles.reasonsText}>{readableReasons}</Text>
+              {!isWaitingLive && (
+                <Text style={styles.reasonsText}>{readableReasons}</Text>
+              )}
 
-              {evaluation.autoRejectDelaySec !== null && (
+              {!isWaitingLive && evaluation.autoRejectDelaySec !== null && (
                 <Text style={styles.timerText}>
                   Auto-rechazo en {evaluation.autoRejectDelaySec}s (
                   {settings.dryRunMode ? 'Dry-Run seguro' : 'REAL'})
@@ -663,6 +841,137 @@ export function DashboardScreen(): React.JSX.Element {
               )}
             </View>
 
+            {/* Sección Métricas de tiempo (informativo) */}
+            <Text style={styles.sectionTitle}>
+              Métricas de tiempo (informativo)
+            </Text>
+            <View style={styles.panel}>
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>Referencia ganancia/hora</Text>
+                  <Text style={styles.rowHint}>
+                    Verde desde {formatClpSimple(settings.minRateClpPerHour)}/h
+                    (no rechaza)
+                  </Text>
+                </View>
+                <View style={styles.stepper}>
+                  <TouchableOpacity
+                    style={styles.stepBtn}
+                    onPress={() =>
+                      offerPipeline.updateSettings({
+                        minRateClpPerHour: Math.max(
+                          5000,
+                          settings.minRateClpPerHour - 1000,
+                        ),
+                      })
+                    }>
+                    <Text style={styles.stepBtnText}>-1k</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.stepValue}>
+                    ${Math.round(settings.minRateClpPerHour / 1000)}k
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.stepBtn}
+                    onPress={() =>
+                      offerPipeline.updateSettings({
+                        minRateClpPerHour: Math.min(
+                          30000,
+                          settings.minRateClpPerHour + 1000,
+                        ),
+                      })
+                    }>
+                    <Text style={styles.stepBtnText}>+1k</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>Viaje corto S (menor a)</Text>
+                  <Text style={styles.rowHint}>
+                    Recogida + viaje por debajo de{' '}
+                    {settings.shortTripLimitMinutes} min
+                  </Text>
+                </View>
+                <View style={styles.stepper}>
+                  <TouchableOpacity
+                    style={styles.stepBtn}
+                    onPress={() =>
+                      offerPipeline.updateSettings({
+                        shortTripLimitMinutes: Math.max(
+                          5,
+                          settings.shortTripLimitMinutes - 1,
+                        ),
+                      })
+                    }>
+                    <Text style={styles.stepBtnText}>-1m</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.stepValue}>
+                    {settings.shortTripLimitMinutes}m
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.stepBtn}
+                    onPress={() => {
+                      const nextShort = Math.min(
+                        25,
+                        settings.shortTripLimitMinutes + 1,
+                      );
+                      offerPipeline.updateSettings({
+                        shortTripLimitMinutes: nextShort,
+                        mediumTripLimitMinutes: Math.max(
+                          settings.mediumTripLimitMinutes,
+                          nextShort + 2,
+                        ),
+                      });
+                    }}>
+                    <Text style={styles.stepBtnText}>+1m</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.row}>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowLabel}>Viaje mediano M (hasta)</Text>
+                  <Text style={styles.rowHint}>
+                    Largo (L): más de {settings.mediumTripLimitMinutes} min
+                  </Text>
+                </View>
+                <View style={styles.stepper}>
+                  <TouchableOpacity
+                    style={styles.stepBtn}
+                    onPress={() =>
+                      offerPipeline.updateSettings({
+                        mediumTripLimitMinutes: Math.max(
+                          settings.shortTripLimitMinutes + 2,
+                          settings.mediumTripLimitMinutes - 1,
+                        ),
+                      })
+                    }>
+                    <Text style={styles.stepBtnText}>-1m</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.stepValue}>
+                    {settings.mediumTripLimitMinutes}m
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.stepBtn}
+                    onPress={() =>
+                      offerPipeline.updateSettings({
+                        mediumTripLimitMinutes: Math.min(
+                          45,
+                          settings.mediumTripLimitMinutes + 1,
+                        ),
+                      })
+                    }>
+                    <Text style={styles.stepBtnText}>+1m</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+
             {/* Sección Zonas y Filtros */}
             <Text style={styles.sectionTitle}>Zonas y filtros</Text>
             <View style={styles.panel}>
@@ -908,6 +1217,11 @@ export function DashboardScreen(): React.JSX.Element {
                     Destino: {offer.destinationText ?? 'No detectado'}
                   </Text>
                   <Text style={styles.debugLine}>
+                    Tiempos: Recogida {offer.pickupMinutes ?? '-'}m · Viaje{' '}
+                    {offer.tripMinutes ?? '-'}m · Total{' '}
+                    {offer.totalMinutes ?? '-'}m
+                  </Text>
+                  <Text style={styles.debugLine}>
                     Botón X:{' '}
                     {offer.rejectButtonBounds
                       ? `Detectado (${offer.rejectButtonBounds.left},${offer.rejectButtonBounds.top})`
@@ -1022,16 +1336,20 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 13,
   },
-  lightCard: {
+  hudCard: {
+    backgroundColor: '#111827',
     borderRadius: 16,
-    padding: 16,
+    borderWidth: 1,
+    borderColor: '#1F2937',
+    borderLeftWidth: 6,
+    padding: 15,
     marginBottom: 18,
   },
   lightCardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 10,
+    marginBottom: 8,
   },
   badge: {
     paddingHorizontal: 10,
@@ -1040,24 +1358,46 @@ const styles = StyleSheet.create({
   },
   badgeText: {
     color: '#FFFFFF',
-    fontWeight: '700',
-    fontSize: 12,
-    letterSpacing: 0.5,
+    fontWeight: '800',
+    fontSize: 11,
+    letterSpacing: 0.6,
   },
   clockBadge: {
-    color: '#E2E8F0',
+    color: '#94A3B8',
     fontSize: 12,
     fontWeight: '600',
   },
   headline: {
-    color: '#FFFFFF',
-    fontSize: 22,
+    color: '#F8FAFC',
+    fontSize: 20,
     fontWeight: '800',
   },
   subline: {
-    color: '#F1F5F9',
+    color: '#CBD5E1',
+    fontSize: 13,
+    marginTop: 3,
+  },
+  kpiRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+  },
+  kpiChip: {
+    flex: 1,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+  },
+  kpiValue: {
     fontSize: 14,
-    marginTop: 4,
+    fontWeight: '800',
+  },
+  kpiLabel: {
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: 2,
   },
   metricsRow: {
     flexDirection: 'row',
@@ -1065,20 +1405,20 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.2)',
+    borderTopColor: '#1F2937',
   },
   metricText: {
-    color: '#FFFFFF',
-    fontSize: 13,
+    color: '#CBD5E1',
+    fontSize: 12,
     fontWeight: '600',
   },
   reasonsText: {
-    color: '#E2E8F0',
+    color: '#94A3B8',
     fontSize: 12,
-    marginTop: 8,
+    marginTop: 6,
   },
   timerText: {
-    color: '#FEF08A',
+    color: '#FDE047',
     fontSize: 13,
     fontWeight: '700',
     marginTop: 6,
@@ -1268,12 +1608,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     marginBottom: 6,
+    gap: 6,
   },
   historyBadge: {
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 999,
-    marginRight: 8,
   },
   historyBadgeText: {
     color: '#FFFFFF',
@@ -1286,15 +1626,34 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     flex: 1,
   },
+  historyPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  historyPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
   historyTime: {
     color: '#94A3B8',
     fontSize: 11,
+  },
+  historyMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
   },
   historyMeta: {
     color: '#CBD5E1',
     fontSize: 12,
     fontWeight: '600',
-    marginBottom: 4,
+  },
+  historyHourly: {
+    fontSize: 12,
+    fontWeight: '800',
   },
   historyAddr: {
     color: '#94A3B8',

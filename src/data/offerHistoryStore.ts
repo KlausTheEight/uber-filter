@@ -1,4 +1,9 @@
-import {RuleReasonCode, TrafficLight} from '../domain/types';
+import {
+  MetricTone,
+  RuleReasonCode,
+  TrafficLight,
+  TripDurationTier,
+} from '../domain/types';
 import {KeyValueStorage} from './settingsStore';
 
 export const HISTORY_STORAGE_KEY = 'uberfilter.history.v1';
@@ -9,6 +14,11 @@ export interface OfferHistoryEntry {
   timestampMs: number;
   light: TrafficLight;
   rateClpPerKm: number | null;
+  rateClpPerHour?: number | null;
+  totalMinutes?: number | null;
+  durationTier?: TripDurationTier;
+  hourlyTone?: MetricTone;
+  durationTone?: MetricTone;
   priceClp: number | null;
   totalKm: number | null;
   isCash: boolean;

@@ -15,6 +15,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   blueZoneSurchargePercent: 75,
 
   minRateClpPerKm: 500,
+  minRateClpPerHour: 12000,
+  shortTripLimitMinutes: 15,
+  mediumTripLimitMinutes: 22,
   yellowTolerancePercent: 5,
   includePickupDistance: true,
 

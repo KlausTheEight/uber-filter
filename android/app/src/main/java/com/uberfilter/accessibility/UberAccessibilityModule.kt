@@ -105,6 +105,13 @@ class UberAccessibilityModule(
         true
       },
       targetPackage = payloadMap.getString("targetPackage") ?: "com.ubercab.driver",
+      tariffValue = if (payloadMap.hasKey("tariffValue") && !payloadMap.isNull("tariffValue")) payloadMap.getString("tariffValue") ?: "--/km" else "--/km",
+      tariffTone = if (payloadMap.hasKey("tariffTone") && !payloadMap.isNull("tariffTone")) payloadMap.getString("tariffTone") ?: "NEUTRAL" else "NEUTRAL",
+      hourlyValue = if (payloadMap.hasKey("hourlyValue") && !payloadMap.isNull("hourlyValue")) payloadMap.getString("hourlyValue") ?: "--/h" else "--/h",
+      hourlyTone = if (payloadMap.hasKey("hourlyTone") && !payloadMap.isNull("hourlyTone")) payloadMap.getString("hourlyTone") ?: "NEUTRAL" else "NEUTRAL",
+      durationValue = if (payloadMap.hasKey("durationValue") && !payloadMap.isNull("durationValue")) payloadMap.getString("durationValue") ?: "-- min" else "-- min",
+      durationSub = if (payloadMap.hasKey("durationSub") && !payloadMap.isNull("durationSub")) payloadMap.getString("durationSub") ?: "Duración" else "Duración",
+      durationTone = if (payloadMap.hasKey("durationTone") && !payloadMap.isNull("durationTone")) payloadMap.getString("durationTone") ?: "NEUTRAL" else "NEUTRAL",
     )
 
     promise.resolve(AccessibilityEventBus.showOverlay(payload))

@@ -1,3 +1,4 @@
+import {parseTripDurations} from './DurationParser';
 import {ParsedOffer, ScreenBounds} from '../types';
 import {normalizeText} from './AddressNormalizer';
 
@@ -220,7 +221,7 @@ function computeOfferHash(
   return `offer_${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-export function parseOfferFromTextNodes(
+function _parseOfferFromTextNodesCore(
   textNodes: string[],
   options: ParseOfferOptions,
 ): ParsedOffer {
@@ -269,5 +270,16 @@ export function parseOfferFromTextNodes(
     originText,
     destinationText,
     rejectButtonBounds: options.rejectButtonBounds,
+  };
+}
+
+export function parseOfferFromTextNodes(
+  ...args: Parameters<typeof _parseOfferFromTextNodesCore>
+): ParsedOffer {
+  const base = _parseOfferFromTextNodesCore(...args);
+  const durations = parseTripDurations(args[0]);
+  return {
+    ...base,
+    ...durations,
   };
 }

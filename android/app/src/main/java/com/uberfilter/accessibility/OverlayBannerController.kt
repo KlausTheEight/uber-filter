@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -17,51 +18,62 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
+/**
+ * HUD flotante oscuro con barra lateral de veredicto, 3 chips de métricas independientes
+ * ($/km, $/h y S/M/L · min) y cuenta regresiva de auto-rechazo con botón CANCELAR.
+ */
 class OverlayBannerController(
   private val service: AccessibilityService,
-  private val onAutoRejectTriggered: (OverlayPayload) -> Unit,
+  private val onAutoRejectTrigger: (OverlayPayload) -> Unit,
 ) {
   companion object {
     private const val TAG = "UberOverlay"
   }
+
+  private data class LightColors(
+    val accent: Int,
+    val badgeBg: Int,
+  )
+
+  private data class ChipColors(
+    val bg: Int,
+    val border: Int,
+    val valueText: Int,
+    val labelText: Int,
+  )
+
+  private data class KpiChipViews(
+    val container: LinearLayout,
+    val valueView: TextView,
+    val labelView: TextView,
+  )
 
   private val windowManager =
     service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var rootContainer: FrameLayout? = null
-  private var cardBgDrawable: GradientDrawable? = null
-  private var badgeBgDrawable: GradientDrawable? = null
+  private var accentBarView: View? = null
   private var badgeView: TextView? = null
+  private var cancelBtnView: TextView? = null
   private var headlineView: TextView? = null
   private var sublineView: TextView? = null
+  private var kpiRowView: LinearLayout? = null
+  private var tariffChip: KpiChipViews? = null
+  private var hourlyChip: KpiChipViews? = null
+  private var durationChip: KpiChipViews? = null
   private var metaView: TextView? = null
-  private var actionRow: LinearLayout? = null
-  private var countdownView: TextView? = null
-  private var cancelBtnView: TextView? = null
-
-  private var hideRunnable: Runnable? = null
-  private var countdownRunnable: Runnable? = null
 
   private var activePayload: OverlayPayload? = null
-  private var activeOfferHash: String? = null
+  private var currentOfferHash: String = ""
   private var cancelledOfferHash: String? = null
-  private var remainingSec: Int = 0
+  private var remainingSeconds: Int = 0
+  private var countdownRunnable: Runnable? = null
+  private var autoHideRunnable: Runnable? = null
 
   fun show(payload: OverlayPayload) {
     mainHandler.post {
       showOnMainThread(payload)
-    }
-  }
-
-  fun showTransientStatus(message: String, hideAfterMs: Long = 2500L) {
-    mainHandler.post {
-      if (rootContainer == null) return@post
-      cancelCountdown()
-      actionRow?.visibility = View.VISIBLE
-      countdownView?.text = message
-      cancelBtnView?.visibility = View.GONE
-      scheduleAutoHide(hideAfterMs)
     }
   }
 
@@ -71,151 +83,166 @@ class OverlayBannerController(
     }
   }
 
+  fun showTransientStatus(message: String, durationMs: Long) {
+    mainHandler.post {
+      cancelCountdown()
+      cancelAutoHide()
+      ensureViewAttached()
+      if (rootContainer == null) return@post
+
+      applyLightAccent("INFO")
+      badgeView?.text = "UBERFILTER"
+      cancelBtnView?.visibility = View.GONE
+      headlineView?.text = message
+      sublineView?.visibility = View.GONE
+      kpiRowView?.visibility = View.GONE
+      metaView?.visibility = View.GONE
+
+      if (durationMs > 0L) {
+        scheduleAutoHide(durationMs)
+      }
+    }
+  }
+
   private fun showOnMainThread(payload: OverlayPayload) {
     ensureViewAttached()
     if (rootContainer == null) return
 
-    val (cardColor, badgeColor) = resolveColors(payload.light)
-    cardBgDrawable?.setColor(cardColor)
-    badgeBgDrawable?.setColor(badgeColor)
-
-    badgeView?.text = payload.badge
-    headlineView?.text = payload.headline
-    sublineView?.text = payload.subline
-    metaView?.text = payload.meta
-    metaView?.visibility = if (payload.meta.isBlank()) View.GONE else View.VISIBLE
-
-    val isSameOffer = payload.offerHash.isNotBlank() && payload.offerHash == activeOfferHash
     activePayload = payload
 
-    if (isSameOffer) {
-      // Misma oferta: no reiniciamos el countdown ni pisamos una cancelación manual
-      if (payload.autoRejectDelaySec <= 0 && countdownRunnable != null) {
-        cancelCountdown()
-        actionRow?.visibility = View.GONE
-      }
-      if (countdownRunnable == null) {
-        scheduleAutoHide(payload.autoHideMs)
-      }
+    applyLightAccent(payload.light)
+    badgeView?.text = payload.badge.ifBlank { payload.light }
+    headlineView?.text = payload.headline
+
+    if (payload.subline.isBlank()) {
+      sublineView?.visibility = View.GONE
+    } else {
+      sublineView?.text = payload.subline
+      sublineView?.visibility = View.VISIBLE
+    }
+
+    kpiRowView?.visibility = View.VISIBLE
+    updateChip(tariffChip, payload.tariffValue, "Tarifa km", payload.tariffTone)
+    updateChip(hourlyChip, payload.hourlyValue, "Proy. hora", payload.hourlyTone)
+    updateChip(
+      durationChip,
+      payload.durationValue,
+      payload.durationSub.ifBlank { "Duración" },
+      payload.durationTone,
+    )
+
+    if (payload.meta.isBlank()) {
+      metaView?.visibility = View.GONE
+    } else {
+      metaView?.text = payload.meta
+      metaView?.visibility = View.VISIBLE
+    }
+
+    if (payload.autoHideMs > 0L) {
+      scheduleAutoHide(payload.autoHideMs)
+    } else {
+      cancelAutoHide()
+    }
+
+    val isSameOffer = payload.offerHash.isNotEmpty() && payload.offerHash == currentOfferHash
+    currentOfferHash = payload.offerHash
+
+    if (payload.autoRejectDelaySec <= 0) {
+      cancelCountdown()
+      cancelBtnView?.visibility = View.GONE
       return
     }
 
-    activeOfferHash = payload.offerHash
-    if (cancelledOfferHash != null && cancelledOfferHash != payload.offerHash) {
-      cancelledOfferHash = null
+    if (payload.offerHash.isNotEmpty() && payload.offerHash == cancelledOfferHash) {
+      cancelCountdown()
+      cancelBtnView?.visibility = View.GONE
+      metaView?.text = "Auto-rechazo cancelado"
+      metaView?.visibility = View.VISIBLE
+      return
     }
 
-    cancelCountdown()
-
-    if (payload.autoRejectDelaySec > 0 && cancelledOfferHash != payload.offerHash) {
-      startCountdown(payload)
-    } else {
-      actionRow?.visibility = View.GONE
-      scheduleAutoHide(payload.autoHideMs)
+    // Si es la misma oferta y la cuenta ya está corriendo, no la reiniciamos
+    if (isSameOffer && countdownRunnable != null) {
+      return
     }
+
+    startCountdown(payload.autoRejectDelaySec)
   }
 
-  private fun startCountdown(payload: OverlayPayload) {
-    remainingSec = payload.autoRejectDelaySec
-    actionRow?.visibility = View.VISIBLE
+  private fun startCountdown(delaySec: Int) {
+    cancelCountdown()
+    remainingSeconds = delaySec
     cancelBtnView?.visibility = View.VISIBLE
-    updateCountdownLabel(payload, remainingSec)
+    updateCancelButtonLabel()
 
-    val minHideMs = ((payload.autoRejectDelaySec + 5) * 1000L).coerceAtLeast(payload.autoHideMs)
-    scheduleAutoHide(minHideMs)
-
-    val ticker = object : Runnable {
+    val tick = object : Runnable {
       override fun run() {
-        val current = activePayload ?: return
-        if (current.offerHash != payload.offerHash || cancelledOfferHash == payload.offerHash) {
-          return
-        }
-        remainingSec -= 1
-        if (remainingSec > 0) {
-          updateCountdownLabel(current, remainingSec)
-          mainHandler.postDelayed(this, 1000L)
-        } else {
-          countdownRunnable = null
-          countdownView?.text = if (current.dryRun) {
-            "Ejecutando Dry-Run..."
-          } else {
-            "Rechazando oferta..."
-          }
+        remainingSeconds -= 1
+        if (remainingSeconds <= 0) {
+          cancelCountdown()
           cancelBtnView?.visibility = View.GONE
-          onAutoRejectTriggered(current)
+          val payloadToExec = activePayload ?: return
+          if (payloadToExec.offerHash == cancelledOfferHash) return
+          onAutoRejectTrigger(payloadToExec)
+        } else {
+          updateCancelButtonLabel()
+          mainHandler.postDelayed(this, 1000L)
         }
       }
     }
-
-    countdownRunnable = ticker
-    mainHandler.postDelayed(ticker, 1000L)
+    countdownRunnable = tick
+    mainHandler.postDelayed(tick, 1000L)
   }
 
-  private fun updateCountdownLabel(payload: OverlayPayload, sec: Int) {
-    val suffix = if (payload.dryRun) " (Dry-Run)" else ""
-    countdownView?.text = "Auto-rechazo en ${sec}s$suffix"
-  }
-
-  private fun cancelActiveCountdownByUser() {
-    val hash = activeOfferHash
-    if (!hash.isNullOrBlank()) {
-      cancelledOfferHash = hash
-    }
-    cancelCountdown()
-    actionRow?.visibility = View.VISIBLE
-    countdownView?.text = "Auto-rechazo cancelado"
-    cancelBtnView?.visibility = View.GONE
-    scheduleAutoHide(6000L)
+  private fun updateCancelButtonLabel() {
+    val dryTag = if (activePayload?.dryRun == true) " · SIM" else ""
+    cancelBtnView?.text = "CANCELAR ${remainingSeconds}s$dryTag"
   }
 
   private fun cancelCountdown() {
     countdownRunnable?.let { mainHandler.removeCallbacks(it) }
     countdownRunnable = null
-    remainingSec = 0
   }
 
   private fun scheduleAutoHide(delayMs: Long) {
-    cancelScheduledHide()
-    if (delayMs > 0L) {
-      val runnable = Runnable { hideOnMainThread() }
-      hideRunnable = runnable
-      mainHandler.postDelayed(runnable, delayMs)
-    }
+    cancelAutoHide()
+    val r = Runnable { hideOnMainThread() }
+    autoHideRunnable = r
+    mainHandler.postDelayed(r, delayMs)
+  }
+
+  private fun cancelAutoHide() {
+    autoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+    autoHideRunnable = null
   }
 
   private fun hideOnMainThread() {
-    cancelScheduledHide()
     cancelCountdown()
-    activePayload = null
-    activeOfferHash = null
+    cancelAutoHide()
     val container = rootContainer ?: return
     try {
       windowManager.removeView(container)
     } catch (e: Exception) {
-      Log.w(TAG, "Error al remover overlay: ${e.message}")
+      Log.w(TAG, "Error al remover HUD: ${e.message}")
     } finally {
       rootContainer = null
-      cardBgDrawable = null
-      badgeBgDrawable = null
+      accentBarView = null
       badgeView = null
+      cancelBtnView = null
       headlineView = null
       sublineView = null
+      kpiRowView = null
+      tariffChip = null
+      hourlyChip = null
+      durationChip = null
       metaView = null
-      actionRow = null
-      countdownView = null
-      cancelBtnView = null
     }
-  }
-
-  private fun cancelScheduledHide() {
-    hideRunnable?.let { mainHandler.removeCallbacks(it) }
-    hideRunnable = null
   }
 
   private fun ensureViewAttached() {
     if (rootContainer != null) return
 
-    val container = buildBannerView()
+    val container = buildHudView()
     val params = WindowManager.LayoutParams(
       WindowManager.LayoutParams.MATCH_PARENT,
       WindowManager.LayoutParams.WRAP_CONTENT,
@@ -232,44 +259,55 @@ class OverlayBannerController(
       windowManager.addView(container, params)
       rootContainer = container
     } catch (e: Exception) {
-      Log.e(TAG, "No se pudo mostrar el overlay: ${e.message}", e)
+      Log.e(TAG, "No se pudo adjuntar el HUD nativo: ${e.message}", e)
     }
   }
 
-  private fun buildBannerView(): FrameLayout {
+  private fun buildHudView(): FrameLayout {
     val outer = FrameLayout(service).apply {
-      setPadding(dp(12), 0, dp(12), 0)
+      setPadding(dp(10), 0, dp(10), 0)
     }
 
     val cardBg = GradientDrawable().apply {
       shape = GradientDrawable.RECTANGLE
       cornerRadius = dp(16).toFloat()
-      setColor(Color.parseColor("#334155"))
-      setStroke(dp(1), Color.parseColor("#4DFFFFFF"))
+      setColor(Color.parseColor("#F20F172A"))
+      setStroke(dp(1), Color.parseColor("#334155"))
     }
-    cardBgDrawable = cardBg
 
     val card = LinearLayout(service).apply {
-      orientation = LinearLayout.VERTICAL
+      orientation = LinearLayout.HORIZONTAL
       background = cardBg
-      setPadding(dp(14), dp(12), dp(14), dp(12))
-      elevation = dp(8).toFloat()
+      elevation = dp(10).toFloat()
+      setPadding(dp(10), dp(10), dp(12), dp(10))
     }
 
+    val accentBar = View(service).apply {
+      layoutParams = LinearLayout.LayoutParams(
+        dp(6),
+        LinearLayout.LayoutParams.MATCH_PARENT,
+      ).apply {
+        setMargins(0, dp(2), dp(10), dp(2))
+      }
+    }
+    accentBarView = accentBar
+
+    val contentCol = LinearLayout(service).apply {
+      orientation = LinearLayout.VERTICAL
+      layoutParams = LinearLayout.LayoutParams(
+        0,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        1f,
+      )
+    }
+
+    // Fila superior: badge veredicto + botón CANCELAR + botón cerrar X
     val topRow = LinearLayout(service).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
 
-    val badgeBg = GradientDrawable().apply {
-      shape = GradientDrawable.RECTANGLE
-      cornerRadius = dp(999).toFloat()
-      setColor(Color.parseColor("#1E293B"))
-    }
-    badgeBgDrawable = badgeBg
-
     val badge = TextView(service).apply {
-      background = badgeBg
       setTextColor(Color.WHITE)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
       setTypeface(null, Typeface.BOLD)
@@ -281,59 +319,82 @@ class OverlayBannerController(
       layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
     }
 
-    val closeBg = GradientDrawable().apply {
-      shape = GradientDrawable.OVAL
-      setColor(Color.parseColor("#40000000"))
+    val cancelBg = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(8).toFloat()
+      setColor(Color.parseColor("#FEF08A"))
+      setStroke(dp(1), Color.parseColor("#EAB308"))
     }
+
+    val cancelBtn = TextView(service).apply {
+      background = cancelBg
+      setTextColor(Color.parseColor("#1E293B"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      setTypeface(null, Typeface.BOLD)
+      setPadding(dp(10), dp(5), dp(10), dp(5))
+      visibility = View.GONE
+      layoutParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+      ).apply {
+        marginEnd = dp(6)
+      }
+      setOnClickListener {
+        cancelledOfferHash = currentOfferHash
+        cancelCountdown()
+        visibility = View.GONE
+        metaView?.text = "Auto-rechazo cancelado"
+        metaView?.visibility = View.VISIBLE
+      }
+    }
+    cancelBtnView = cancelBtn
+
+    val closeBg = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(8).toFloat()
+      setColor(Color.parseColor("#1E293B"))
+    }
+
     val closeBtn = TextView(service).apply {
       text = "✕"
       background = closeBg
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+      setTextColor(Color.parseColor("#CBD5E1"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       setTypeface(null, Typeface.BOLD)
-      gravity = Gravity.CENTER
-      layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
-      setOnClickListener { hideOnMainThread() }
+      setPadding(dp(9), dp(4), dp(9), dp(4))
+      setOnClickListener {
+        cancelledOfferHash = currentOfferHash
+        hideOnMainThread()
+      }
     }
 
     topRow.addView(badge)
     topRow.addView(spacer)
+    topRow.addView(cancelBtn)
     topRow.addView(closeBtn)
 
     val headline = TextView(service).apply {
-      setTextColor(Color.WHITE)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+      setTextColor(Color.parseColor("#F8FAFC"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
       setTypeface(null, Typeface.BOLD)
       setPadding(0, dp(6), 0, 0)
+      maxLines = 1
+      ellipsize = TextUtils.TruncateAt.END
     }
     headlineView = headline
 
     val subline = TextView(service).apply {
-      setTextColor(Color.parseColor("#F1F5F9"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+      setTextColor(Color.parseColor("#CBD5E1"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
       setPadding(0, dp(2), 0, 0)
+      maxLines = 1
+      ellipsize = TextUtils.TruncateAt.END
     }
     sublineView = subline
 
-    val meta = TextView(service).apply {
-      setTextColor(Color.parseColor("#E2E8F0"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      setPadding(0, dp(6), 0, 0)
-    }
-    metaView = meta
-
-    // Barra de Auto-Rechazo + botón CANCELAR
-    val actionBarBg = GradientDrawable().apply {
-      shape = GradientDrawable.RECTANGLE
-      cornerRadius = dp(10).toFloat()
-      setColor(Color.parseColor("#4D000000"))
-    }
-    val row = LinearLayout(service).apply {
+    // Fila de 3 chips KPI independientes
+    val kpiRow = LinearLayout(service).apply {
       orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      background = actionBarBg
-      setPadding(dp(10), dp(7), dp(8), dp(7))
-      visibility = View.GONE
       layoutParams = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -341,40 +402,36 @@ class OverlayBannerController(
         topMargin = dp(8)
       }
     }
-    actionRow = row
+    kpiRowView = kpiRow
 
-    val countdown = TextView(service).apply {
-      setTextColor(Color.parseColor("#FEF08A"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-      setTypeface(null, Typeface.BOLD)
-      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    val cTariff = buildKpiChip(marginEndDp = 6)
+    val cHourly = buildKpiChip(marginEndDp = 6)
+    val cDuration = buildKpiChip(marginEndDp = 0)
+    tariffChip = cTariff
+    hourlyChip = cHourly
+    durationChip = cDuration
+
+    kpiRow.addView(cTariff.container)
+    kpiRow.addView(cHourly.container)
+    kpiRow.addView(cDuration.container)
+
+    val meta = TextView(service).apply {
+      setTextColor(Color.parseColor("#94A3B8"))
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      setPadding(0, dp(6), 0, 0)
+      maxLines = 1
+      ellipsize = TextUtils.TruncateAt.END
     }
-    countdownView = countdown
+    metaView = meta
 
-    val cancelBg = GradientDrawable().apply {
-      shape = GradientDrawable.RECTANGLE
-      cornerRadius = dp(8).toFloat()
-      setColor(Color.WHITE)
-    }
-    val cancelBtn = TextView(service).apply {
-      text = "CANCELAR"
-      background = cancelBg
-      setTextColor(Color.parseColor("#0F172A"))
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      setTypeface(null, Typeface.BOLD)
-      setPadding(dp(12), dp(6), dp(12), dp(6))
-      setOnClickListener { cancelActiveCountdownByUser() }
-    }
-    cancelBtnView = cancelBtn
+    contentCol.addView(topRow)
+    contentCol.addView(headline)
+    contentCol.addView(subline)
+    contentCol.addView(kpiRow)
+    contentCol.addView(meta)
 
-    row.addView(countdown)
-    row.addView(cancelBtn)
-
-    card.addView(topRow)
-    card.addView(headline)
-    card.addView(subline)
-    card.addView(meta)
-    card.addView(row)
+    card.addView(accentBar)
+    card.addView(contentCol)
 
     outer.addView(
       card,
@@ -383,18 +440,121 @@ class OverlayBannerController(
         FrameLayout.LayoutParams.WRAP_CONTENT,
       ),
     )
-
     return outer
   }
 
-  private fun resolveColors(light: String): Pair<Int, Int> =
-    when (light.uppercase()) {
-      "GREEN" -> Color.parseColor("#15803D") to Color.parseColor("#166534")
-      "YELLOW" -> Color.parseColor("#A16207") to Color.parseColor("#854D0E")
-      "BLUE" -> Color.parseColor("#1D4ED8") to Color.parseColor("#1E3A8A")
-      "RED" -> Color.parseColor("#B91C1C") to Color.parseColor("#991B1B")
-      else -> Color.parseColor("#334155") to Color.parseColor("#1E293B")
+  private fun buildKpiChip(marginEndDp: Int): KpiChipViews {
+    val container = LinearLayout(service).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER
+      setPadding(dp(4), dp(6), dp(4), dp(6))
+      layoutParams = LinearLayout.LayoutParams(
+        0,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        1f,
+      ).apply {
+        if (marginEndDp > 0) {
+          marginEnd = dp(marginEndDp)
+        }
+      }
     }
+
+    val valueView = TextView(service).apply {
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+      setTypeface(null, Typeface.BOLD)
+      maxLines = 1
+      ellipsize = TextUtils.TruncateAt.END
+      gravity = Gravity.CENTER
+    }
+
+    val labelView = TextView(service).apply {
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+      setTypeface(null, Typeface.BOLD)
+      maxLines = 1
+      ellipsize = TextUtils.TruncateAt.END
+      gravity = Gravity.CENTER
+      setPadding(0, dp(1), 0, 0)
+    }
+
+    container.addView(valueView)
+    container.addView(labelView)
+    return KpiChipViews(container, valueView, labelView)
+  }
+
+  private fun applyLightAccent(light: String) {
+    val colors = when (light.uppercase()) {
+      "GREEN" -> LightColors(Color.parseColor("#22C55E"), Color.parseColor("#15803D"))
+      "YELLOW" -> LightColors(Color.parseColor("#EAB308"), Color.parseColor("#A16207"))
+      "BLUE" -> LightColors(Color.parseColor("#3B82F6"), Color.parseColor("#1D4ED8"))
+      "RED" -> LightColors(Color.parseColor("#EF4444"), Color.parseColor("#B91C1C"))
+      "INFO" -> LightColors(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"))
+      else -> LightColors(Color.parseColor("#64748B"), Color.parseColor("#334155"))
+    }
+
+    accentBarView?.background = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(999).toFloat()
+      setColor(colors.accent)
+    }
+
+    badgeView?.background = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(999).toFloat()
+      setColor(colors.badgeBg)
+    }
+  }
+
+  private fun updateChip(
+    chip: KpiChipViews?,
+    value: String,
+    label: String,
+    tone: String,
+  ) {
+    if (chip == null) return
+    val colors = when (tone.uppercase()) {
+      "GREEN" -> ChipColors(
+        bg = Color.parseColor("#3D15803D"),
+        border = Color.parseColor("#22C55E"),
+        valueText = Color.parseColor("#86EFAC"),
+        labelText = Color.parseColor("#BBF7D0"),
+      )
+      "YELLOW" -> ChipColors(
+        bg = Color.parseColor("#45A16207"),
+        border = Color.parseColor("#EAB308"),
+        valueText = Color.parseColor("#FDE047"),
+        labelText = Color.parseColor("#FEF08A"),
+      )
+      "BLUE" -> ChipColors(
+        bg = Color.parseColor("#451D4ED8"),
+        border = Color.parseColor("#3B82F6"),
+        valueText = Color.parseColor("#93C5FD"),
+        labelText = Color.parseColor("#BFDBFE"),
+      )
+      "RED" -> ChipColors(
+        bg = Color.parseColor("#45B91C1C"),
+        border = Color.parseColor("#EF4444"),
+        valueText = Color.parseColor("#FCA5A5"),
+        labelText = Color.parseColor("#FECACA"),
+      )
+      else -> ChipColors(
+        bg = Color.parseColor("#66334155"),
+        border = Color.parseColor("#475569"),
+        valueText = Color.parseColor("#E2E8F0"),
+        labelText = Color.parseColor("#94A3B8"),
+      )
+    }
+
+    chip.container.background = GradientDrawable().apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = dp(10).toFloat()
+      setColor(colors.bg)
+      setStroke(dp(1), colors.border)
+    }
+    chip.valueView.text = value
+    chip.valueView.setTextColor(colors.valueText)
+    chip.labelView.text = label
+    chip.labelView.setTextColor(colors.labelText)
+  }
 
   private fun dp(value: Int): Int =
     TypedValue.applyDimension(

@@ -15,10 +15,12 @@ import {
   RedZoneReasonCode,
 } from './rules/RedZoneRule';
 import {evaluateTariffTrafficLight} from './rules/TariffTrafficLightRule';
+import {evaluateTimeMetrics} from './rules/TimeMetricsRule';
 import {evaluateWorkZoneRule} from './rules/WorkZoneRule';
 import {
   AppSettings,
   EvaluationResult,
+  MetricTone,
   ParsedOffer,
   RuleReasonCode,
   TrafficLight,
@@ -294,10 +296,28 @@ export function evaluateOffer(
     blueZoneDetail,
   );
 
+  const timeMetrics = evaluateTimeMetrics(offer, settings);
+  const tariffTone: MetricTone =
+    tariffEval.rateClpPerKm === null
+      ? 'NEUTRAL'
+      : tariffEval.light === 'RED' || isBlueZoneBelowBase
+        ? 'RED'
+        : isBlueZoneBelowSurcharge
+          ? 'BLUE'
+          : tariffEval.light === 'YELLOW'
+            ? 'YELLOW'
+            : 'GREEN';
+
   return {
     offerHash: offer.offerHash,
     light,
     rateClpPerKm: tariffEval.rateClpPerKm,
+    rateClpPerHour: timeMetrics.rateClpPerHour,
+    totalMinutes: timeMetrics.totalMinutes,
+    durationTier: timeMetrics.durationTier,
+    tariffTone,
+    hourlyTone: timeMetrics.hourlyTone,
+    durationTone: timeMetrics.durationTone,
     primaryReason,
     allReasons,
     displayHeadline,

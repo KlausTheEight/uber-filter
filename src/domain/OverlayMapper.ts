@@ -11,6 +11,13 @@ export interface OverlayDisplayPayload {
   autoRejectDelaySec: number;
   dryRun: boolean;
   targetPackage: string;
+  tariffValue?: string;
+  tariffTone?: string;
+  hourlyValue?: string;
+  hourlyTone?: string;
+  durationValue?: string;
+  durationSub?: string;
+  durationTone?: string;
 }
 
 export interface BuildOverlayOptions {
@@ -84,7 +91,7 @@ export function isOfferCandidate(
   return offer.priceClp !== null && offer.totalKm !== null;
 }
 
-export function buildOverlayPayload(
+function _buildOverlayPayloadCore(
   offer: ParsedOffer,
   evaluation: EvaluationResult,
   options: BuildOverlayOptions = {},
@@ -111,5 +118,62 @@ export function buildOverlayPayload(
     autoRejectDelaySec,
     dryRun: options.dryRun ?? true,
     targetPackage: options.targetPackage ?? UBER_DRIVER_PACKAGE,
+  };
+}
+
+function formatHudClp(value: number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return '--';
+  }
+  const rounded = Math.round(value);
+  return `$${rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
+}
+
+export function buildOverlayPayload(
+  ...args: Parameters<typeof _buildOverlayPayloadCore>
+): OverlayDisplayPayload {
+  const base = _buildOverlayPayloadCore(...args);
+  const [offer, evaluation] = args;
+
+  const tariffValue =
+    evaluation.rateClpPerKm !== null
+      ? `${formatHudClp(evaluation.rateClpPerKm)}/km`
+      : '--/km';
+
+  const hourlyValue =
+    evaluation.rateClpPerHour !== null &&
+    evaluation.rateClpPerHour !== undefined
+      ? `${formatHudClp(evaluation.rateClpPerHour)}/h`
+      : '--/h';
+
+  const mins = evaluation.totalMinutes;
+  const tier = evaluation.durationTier ?? 'UNKNOWN';
+  const durationValue =
+    mins === null || mins === undefined
+      ? '-- min'
+      : tier !== 'UNKNOWN'
+        ? `${tier} · ${mins}m`
+        : `${mins} min`;
+
+  const durationSub =
+    offer.pickupMinutes != null && offer.tripMinutes != null
+      ? `Rec ${offer.pickupMinutes} + ${offer.tripMinutes}m`
+      : tier === 'S'
+        ? 'Viaje corto'
+        : tier === 'M'
+          ? 'Viaje mediano'
+          : tier === 'L'
+            ? 'Viaje largo'
+            : 'Duración';
+
+  return {
+    ...base,
+    tariffValue,
+    tariffTone: evaluation.tariffTone ?? 'NEUTRAL',
+    hourlyValue,
+    hourlyTone: evaluation.hourlyTone ?? 'NEUTRAL',
+    durationValue,
+    durationSub,
+    durationTone: evaluation.durationTone ?? 'NEUTRAL',
   };
 }

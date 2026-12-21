@@ -25,6 +25,13 @@ data class OverlayPayload(
   val autoRejectDelaySec: Int,
   val dryRun: Boolean,
   val targetPackage: String,
+  val tariffValue: String = "--/km",
+  val tariffTone: String = "NEUTRAL",
+  val hourlyValue: String = "--/h",
+  val hourlyTone: String = "NEUTRAL",
+  val durationValue: String = "-- min",
+  val durationSub: String = "Duración",
+  val durationTone: String = "NEUTRAL",
 )
 
 data class PersistentAlertPayload(
