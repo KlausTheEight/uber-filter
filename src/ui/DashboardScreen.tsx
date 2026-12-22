@@ -11,14 +11,17 @@ import {
   View,
 } from 'react-native';
 import {OfferHistoryEntry} from '../data/offerHistoryStore';
+import {
+  getEffectiveBlueZonesSummary,
+  getEffectiveRedZonesSummary,
+} from '../data/zoneOverridesStore';
 import {buildOverlayPayload} from '../domain/OverlayMapper';
 import {parseOfferFromTextNodes} from '../domain/parser/OfferParser';
+import {inspectAddressZoneStatus} from '../domain/parser/StreetExtractor';
 import {
   computeBlueZoneMinRate,
   DEFAULT_BLUE_ZONES,
-  getBlueZonesSummary,
 } from '../domain/rules/BlueZoneRule';
-import {getRedZonesSummary} from '../domain/rules/RedZoneRule';
 import {evaluateOffer, formatRuleReason} from '../domain/RulesEngine';
 import {MetricTone, TrafficLight} from '../domain/types';
 import {
@@ -29,6 +32,7 @@ import {
 } from '../native/AccessibilityBridge';
 import {offerPipeline, PipelineState} from '../runtime/OfferPipeline';
 import {SIMULATOR_PRESETS} from './OfferSimulatorPresets';
+import {ZoneStreetsModal, ZoneTab} from './ZoneStreetsModal';
 
 type DashboardTab = 'LIVE' | 'HISTORY' | 'SIMULATOR';
 
@@ -111,6 +115,8 @@ export function DashboardScreen(): React.JSX.Element {
     SIMULATOR_PRESETS[0].id,
   );
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
+  const [streetsModalOpen, setStreetsModalOpen] = useState<boolean>(false);
+  const [streetsModalTab, setStreetsModalTab] = useState<ZoneTab>('RED');
 
   useEffect(() => {
     offerPipeline.start();
@@ -135,10 +141,17 @@ export function DashboardScreen(): React.JSX.Element {
     notificationListenerEnabled,
     liveSnapshot,
     history,
+    zoneOverrides,
   } = pipelineState;
 
-  const redZonesSummary = useMemo(() => getRedZonesSummary(), []);
-  const blueZonesSummary = useMemo(() => getBlueZonesSummary(), []);
+  const redZonesSummary = useMemo(
+    () => getEffectiveRedZonesSummary(zoneOverrides),
+    [zoneOverrides],
+  );
+  const blueZonesSummary = useMemo(
+    () => getEffectiveBlueZonesSummary(zoneOverrides),
+    [zoneOverrides],
+  );
   const primaryBlueZoneName = useMemo(
     () => DEFAULT_BLUE_ZONES.find(z => z.enabled)?.name ?? 'Zona Azul',
     [],
@@ -161,9 +174,9 @@ export function DashboardScreen(): React.JSX.Element {
           ? liveSnapshot?.rejectButtonBounds ?? undefined
           : undefined,
     });
-    const evaluated = evaluateOffer(parsed, settings);
+    const evaluated = evaluateOffer(parsed, settings, {zoneOverrides});
     return {offer: parsed, evaluation: evaluated};
-  }, [activeTextNodes, settings, activeTab, liveSnapshot]);
+  }, [activeTextNodes, settings, activeTab, liveSnapshot, zoneOverrides]);
 
   const theme = LIGHT_THEME[evaluation.light];
   const tariffChip = TONE_THEME[evaluation.tariffTone ?? 'NEUTRAL'];
@@ -214,6 +227,84 @@ export function DashboardScreen(): React.JSX.Element {
     }
     return 'Duración';
   }, [offer.pickupMinutes, offer.tripMinutes, evaluation.durationTier]);
+
+  const formatOverrideDelta = (added: number, excluded: number): string => {
+    const bits: string[] = [];
+    if (added > 0) {
+      bits.push(`+${added}`);
+    }
+    if (excluded > 0) {
+      bits.push(`-${excluded}`);
+    }
+    return bits.length > 0 ? ` (${bits.join(' / ')})` : '';
+  };
+
+  const confirmAddRedStreet = (street: string, isMoveFromBlue = false) => {
+    Alert.alert(
+      isMoveFromBlue ? 'Mover a Zona Roja' : 'Agregar a Zona Roja',
+      `¿Bloquear "${street}" como Zona Roja?${
+        isMoveFromBlue ? '\n(Se quitará de Zona Azul personalizada)' : ''
+      }\nAplicará de inmediato en ofertas en vivo.`,
+      [
+        {text: 'Cancelar', style: 'cancel'},
+        {
+          text: 'Bloquear',
+          style: 'destructive',
+          onPress: () => {
+            offerPipeline.addRedZoneStreet(street);
+          },
+        },
+      ],
+    );
+  };
+
+  const confirmExcludeRedStreet = (matchedStreet: string) => {
+    Alert.alert(
+      'Quitar de Zona Roja',
+      `¿Excluir "${matchedStreet}" de Zona Roja?\nDejará de bloquear ofertas con esa calle.`,
+      [
+        {text: 'Cancelar', style: 'cancel'},
+        {
+          text: 'Quitar',
+          onPress: () => {
+            offerPipeline.excludeRedZoneStreet(matchedStreet);
+          },
+        },
+      ],
+    );
+  };
+
+  const confirmAddBlueStreet = (street: string) => {
+    Alert.alert(
+      'Agregar a Zona Azul',
+      `¿Marcar "${street}" como Zona Azul (+${settings.blueZoneSurchargePercent}% para verde)?`,
+      [
+        {text: 'Cancelar', style: 'cancel'},
+        {
+          text: 'Agregar',
+          onPress: () => {
+            offerPipeline.addBlueZoneStreet(street);
+          },
+        },
+      ],
+    );
+  };
+
+  const confirmExcludeBlueStreet = (matchedStreet: string) => {
+    Alert.alert(
+      'Quitar de Zona Azul',
+      `¿Excluir "${matchedStreet}" de Zona Azul?\nVolverá a evaluarse con tarifa normal.`,
+      [
+        {text: 'Cancelar', style: 'cancel'},
+        {
+          text: 'Quitar',
+          onPress: () => {
+            offerPipeline.excludeBlueZoneStreet(matchedStreet);
+          },
+        },
+      ],
+    );
+  };
 
   const handleTestChatAlert = (): void => {
     void showPersistentAlert(
@@ -267,9 +358,98 @@ export function DashboardScreen(): React.JSX.Element {
     );
   };
 
+  const totalOverridesCount =
+    zoneOverrides.redAdded.length +
+    zoneOverrides.redExcluded.length +
+    zoneOverrides.blueAdded.length +
+    zoneOverrides.blueExcluded.length;
+
+  const openStreetsModal = (tab: ZoneTab = 'RED') => {
+    setStreetsModalTab(tab);
+    setStreetsModalOpen(true);
+  };
+
   const readableReasons = evaluation.allReasons
     .map(formatRuleReason)
     .join(' · ');
+
+  const renderHistoryAddressBlock = (
+    prefix: 'Origen' | 'Destino',
+    rawAddress: string | null,
+  ) => {
+    if (!rawAddress) {
+      return null;
+    }
+    const status = inspectAddressZoneStatus(rawAddress, zoneOverrides);
+    const street = status.cleanedStreet;
+
+    return (
+      <View style={styles.historyAddrBlock}>
+        <Text style={styles.historyAddr} numberOfLines={1}>
+          {prefix}: {rawAddress}
+        </Text>
+        {(status.redMatchedValue || status.blueMatchedValue || street) && (
+          <View style={styles.historyActionsRow}>
+            {status.redMatchedValue ? (
+              <>
+                <View style={[styles.zoneTag, styles.zoneTagRed]}>
+                  <Text style={styles.zoneTagRedText} numberOfLines={1}>
+                    Roja: {status.redMatchedValue}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.quickActionNeutral}
+                  onPress={() =>
+                    confirmExcludeRedStreet(status.redMatchedValue!)
+                  }>
+                  <Text style={styles.quickActionNeutralText}>
+                    Quitar de Roja
+                  </Text>
+                </TouchableOpacity>
+              </>
+            ) : status.blueMatchedValue ? (
+              <>
+                <View style={[styles.zoneTag, styles.zoneTagBlue]}>
+                  <Text style={styles.zoneTagBlueText} numberOfLines={1}>
+                    Azul: {status.blueMatchedValue}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.quickActionNeutral}
+                  onPress={() =>
+                    confirmExcludeBlueStreet(status.blueMatchedValue!)
+                  }>
+                  <Text style={styles.quickActionNeutralText}>
+                    Quitar de Azul
+                  </Text>
+                </TouchableOpacity>
+                {street && (
+                  <TouchableOpacity
+                    style={styles.quickActionRed}
+                    onPress={() => confirmAddRedStreet(street, true)}>
+                    <Text style={styles.quickActionRedText}>Mover a Roja</Text>
+                  </TouchableOpacity>
+                )}
+              </>
+            ) : street ? (
+              <>
+                <TouchableOpacity
+                  style={styles.quickActionRed}
+                  onPress={() => confirmAddRedStreet(street)}>
+                  <Text style={styles.quickActionRedText}>+ Roja</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.quickActionBlue}
+                  onPress={() => confirmAddBlueStreet(street)}>
+                  <Text style={styles.quickActionBlueText}>+ Azul</Text>
+                </TouchableOpacity>
+              </>
+            ) : null}
+          </View>
+        )}
+      </View>
+    );
+  };
 
   const renderHistoryCard = (item: OfferHistoryEntry) => {
     const itemTheme = LIGHT_THEME[item.light];
@@ -330,16 +510,8 @@ export function DashboardScreen(): React.JSX.Element {
           )}
         </View>
 
-        {item.originText && (
-          <Text style={styles.historyAddr} numberOfLines={1}>
-            Origen: {item.originText}
-          </Text>
-        )}
-        {item.destinationText && (
-          <Text style={styles.historyAddr} numberOfLines={1}>
-            Destino: {item.destinationText}
-          </Text>
-        )}
+        {renderHistoryAddressBlock('Origen', item.originText)}
+        {renderHistoryAddressBlock('Destino', item.destinationText)}
         <Text style={styles.historyReason}>{reasons}</Text>
       </View>
     );
@@ -427,13 +599,22 @@ export function DashboardScreen(): React.JSX.Element {
               <Text style={styles.sectionTitle}>
                 Últimas ofertas evaluadas ({history.length})
               </Text>
-              {history.length > 0 && (
+              <View style={styles.historyHeaderActions}>
                 <TouchableOpacity
-                  style={styles.clearBtn}
-                  onPress={confirmClearHistory}>
-                  <Text style={styles.clearBtnText}>Limpiar</Text>
+                  style={styles.managePillBtn}
+                  onPress={() => openStreetsModal('RED')}>
+                  <Text style={styles.managePillBtnText}>
+                    Calles{totalOverridesCount > 0 ? ` (${totalOverridesCount})` : ''}
+                  </Text>
                 </TouchableOpacity>
-              )}
+                {history.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.clearBtn}
+                    onPress={confirmClearHistory}>
+                    <Text style={styles.clearBtnText}>Limpiar</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
 
             {history.length === 0 ? (
@@ -442,7 +623,7 @@ export function DashboardScreen(): React.JSX.Element {
                 <Text style={styles.emptyHint}>
                   Las solicitudes que recibas en Uber Driver quedarán guardadas
                   aquí (máximo 20) para que puedas revisar calles, tarifas y
-                  duraciones al terminar tu turno.
+                  ajustar Zonas Rojas/Azules con un toque al terminar tu turno.
                 </Text>
               </View>
             ) : (
@@ -1018,7 +1199,11 @@ export function DashboardScreen(): React.JSX.Element {
                   <Text style={styles.rowLabel}>Bloquear Zonas Rojas</Text>
                   <Text style={styles.rowHint}>
                     {redZonesSummary.zoneCount} sectores ·{' '}
-                    {redZonesSummary.streetCount} calles interiores
+                    {redZonesSummary.activeStreetCount} calles activas
+                    {formatOverrideDelta(
+                      redZonesSummary.addedCount,
+                      redZonesSummary.excludedCount,
+                    )}
                   </Text>
                 </View>
                 <Switch
@@ -1037,8 +1222,12 @@ export function DashboardScreen(): React.JSX.Element {
                     Zona Azul ({primaryBlueZoneName})
                   </Text>
                   <Text style={styles.rowHint}>
-                    {blueZonesSummary.streetCount} calles · exige +
-                    {settings.blueZoneSurchargePercent}% para verde
+                    {blueZonesSummary.activeStreetCount} calles activas
+                    {formatOverrideDelta(
+                      blueZonesSummary.addedCount,
+                      blueZonesSummary.excludedCount,
+                    )}{' '}
+                    · exige +{settings.blueZoneSurchargePercent}%
                   </Text>
                 </View>
                 <Switch
@@ -1187,6 +1376,19 @@ export function DashboardScreen(): React.JSX.Element {
               <View style={styles.divider} />
 
               <TouchableOpacity
+                style={styles.manageStreetsBtn}
+                onPress={() => openStreetsModal('RED')}>
+                <Text style={styles.manageStreetsBtnText}>
+                  Gestionar calles (Roja / Azul)
+                  {totalOverridesCount > 0
+                    ? ` · ${totalOverridesCount} cambios`
+                    : ''}
+                </Text>
+              </TouchableOpacity>
+
+              <View style={styles.divider} />
+
+              <TouchableOpacity
                 style={styles.resetBtn}
                 onPress={confirmResetSettings}>
                 <Text style={styles.resetBtnText}>
@@ -1234,6 +1436,26 @@ export function DashboardScreen(): React.JSX.Element {
           </>
         )}
       </ScrollView>
+
+      <ZoneStreetsModal
+        visible={streetsModalOpen}
+        initialTab={streetsModalTab}
+        zoneOverrides={zoneOverrides}
+        onClose={() => setStreetsModalOpen(false)}
+        onAddRed={street => offerPipeline.addRedZoneStreet(street)}
+        onExcludeRed={street => offerPipeline.excludeRedZoneStreet(street)}
+        onRestoreRed={street => offerPipeline.restoreRedZoneStreet(street)}
+        onRemoveCustomRed={street =>
+          offerPipeline.removeCustomRedZoneStreet(street)
+        }
+        onAddBlue={street => offerPipeline.addBlueZoneStreet(street)}
+        onExcludeBlue={street => offerPipeline.excludeBlueZoneStreet(street)}
+        onRestoreBlue={street => offerPipeline.restoreBlueZoneStreet(street)}
+        onRemoveCustomBlue={street =>
+          offerPipeline.removeCustomBlueZoneStreet(street)
+        }
+        onResetAll={() => offerPipeline.resetZoneOverrides()}
+      />
     </View>
   );
 }
@@ -1516,6 +1738,37 @@ const styles = StyleSheet.create({
     minWidth: 48,
     textAlign: 'center',
   },
+  manageStreetsBtn: {
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#172554',
+    borderWidth: 1,
+    borderColor: '#38BDF8',
+    alignItems: 'center',
+  },
+  manageStreetsBtnText: {
+    color: '#7DD3FC',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  historyHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  managePillBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#172554',
+    borderWidth: 1,
+    borderColor: '#38BDF8',
+  },
+  managePillBtnText: {
+    color: '#7DD3FC',
+    fontSize: 12,
+    fontWeight: '700',
+  },
   resetBtn: {
     marginTop: 4,
     paddingVertical: 9,
@@ -1644,7 +1897,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 4,
+    marginBottom: 6,
   },
   historyMeta: {
     color: '#CBD5E1',
@@ -1655,14 +1908,88 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
   },
+  historyAddrBlock: {
+    marginBottom: 6,
+  },
   historyAddr: {
-    color: '#94A3B8',
+    color: '#CBD5E1',
     fontSize: 12,
   },
-  historyReason: {
+  historyActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 4,
+  },
+  zoneTag: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+    maxWidth: '58%',
+  },
+  zoneTagRed: {
+    backgroundColor: 'rgba(185, 28, 28, 0.25)',
+    borderColor: '#EF4444',
+  },
+  zoneTagRedText: {
+    color: '#FCA5A5',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  zoneTagBlue: {
+    backgroundColor: 'rgba(29, 78, 216, 0.25)',
+    borderColor: '#3B82F6',
+  },
+  zoneTagBlueText: {
+    color: '#93C5FD',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  quickActionRed: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: 'rgba(185, 28, 28, 0.35)',
+    borderWidth: 1,
+    borderColor: '#DC2626',
+  },
+  quickActionRedText: {
+    color: '#FECACA',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  quickActionBlue: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: 'rgba(29, 78, 216, 0.35)',
+    borderWidth: 1,
+    borderColor: '#2563EB',
+  },
+  quickActionBlueText: {
+    color: '#BFDBFE',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  quickActionNeutral: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: '#334155',
+    borderWidth: 1,
+    borderColor: '#475569',
+  },
+  quickActionNeutralText: {
     color: '#E2E8F0',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  historyReason: {
+    color: '#94A3B8',
     fontSize: 11,
-    marginTop: 5,
+    marginTop: 4,
     fontWeight: '600',
   },
 });

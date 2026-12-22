@@ -9,6 +9,11 @@ import {
   SETTINGS_STORAGE_KEY,
   SettingsStore,
 } from '../data/settingsStore';
+import {
+  ZONE_OVERRIDES_STORAGE_KEY,
+  ZoneOverrides,
+  ZoneOverridesStore,
+} from '../data/zoneOverridesStore';
 import {buildOverlayPayload, isOfferCandidate} from '../domain/OverlayMapper';
 import {parseOfferFromTextNodes} from '../domain/parser/OfferParser';
 import {evaluateOffer} from '../domain/RulesEngine';
@@ -31,6 +36,7 @@ export interface PipelineState {
   notificationListenerEnabled: boolean;
   liveSnapshot: NativeScreenSnapshot | null;
   history: OfferHistoryEntry[];
+  zoneOverrides: ZoneOverrides;
 }
 
 type StateListener = (state: PipelineState) => void;
@@ -39,6 +45,7 @@ class OfferPipelineController {
   private readonly storage: HydratableStorage | InMemoryStorage;
   private readonly store: SettingsStore;
   private readonly historyStore: OfferHistoryStore;
+  private readonly zoneOverridesStore: ZoneOverridesStore;
   private readonly listeners = new Set<StateListener>();
 
   private state: PipelineState;
@@ -52,12 +59,14 @@ class OfferPipelineController {
       : new InMemoryStorage();
     this.store = new SettingsStore(this.storage);
     this.historyStore = new OfferHistoryStore(this.storage);
+    this.zoneOverridesStore = new ZoneOverridesStore(this.storage);
     this.state = {
       settings: this.store.getAll(),
       serviceConnected: false,
       notificationListenerEnabled: false,
       liveSnapshot: null,
       history: this.historyStore.getAll(),
+      zoneOverrides: this.zoneOverridesStore.load(),
     };
   }
 
@@ -69,11 +78,16 @@ class OfferPipelineController {
 
     if (this.storage instanceof HydratableStorage) {
       this.storage
-        .hydrate([SETTINGS_STORAGE_KEY, HISTORY_STORAGE_KEY])
+        .hydrate([
+          SETTINGS_STORAGE_KEY,
+          HISTORY_STORAGE_KEY,
+          ZONE_OVERRIDES_STORAGE_KEY,
+        ])
         .then(() => {
           this.setState({
             settings: this.store.getAll(),
             history: this.historyStore.getAll(),
+            zoneOverrides: this.zoneOverridesStore.load(),
           });
         })
         .catch(() => {});
@@ -142,6 +156,60 @@ class OfferPipelineController {
     this.hideOverlayIfVisible();
   }
 
+  addRedZoneStreet(street: string): ZoneOverrides {
+    const next = this.zoneOverridesStore.addRedStreet(street);
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
+  excludeRedZoneStreet(street: string): ZoneOverrides {
+    const next = this.zoneOverridesStore.excludeRedStreet(street);
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
+  restoreRedZoneStreet(street: string): ZoneOverrides {
+    const next = this.zoneOverridesStore.restoreRedStreet(street);
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
+  removeCustomRedZoneStreet(street: string): ZoneOverrides {
+    const next = this.zoneOverridesStore.removeCustomRedStreet(street);
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
+  addBlueZoneStreet(street: string): ZoneOverrides {
+    const next = this.zoneOverridesStore.addBlueStreet(street);
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
+  excludeBlueZoneStreet(street: string): ZoneOverrides {
+    const next = this.zoneOverridesStore.excludeBlueStreet(street);
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
+  restoreBlueZoneStreet(street: string): ZoneOverrides {
+    const next = this.zoneOverridesStore.restoreBlueStreet(street);
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
+  removeCustomBlueZoneStreet(street: string): ZoneOverrides {
+    const next = this.zoneOverridesStore.removeCustomBlueStreet(street);
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
+  resetZoneOverrides(): ZoneOverrides {
+    const next = this.zoneOverridesStore.reset();
+    this.setState({zoneOverrides: next});
+    return next;
+  }
+
   clearHistory(): void {
     const empty = this.historyStore.clear();
     this.setState({history: empty});
@@ -185,7 +253,10 @@ class OfferPipelineController {
       return;
     }
 
-    const evaluated = evaluateOffer(parsed, currentSettings, {now});
+    const evaluated = evaluateOffer(parsed, currentSettings, {
+      now,
+      zoneOverrides: this.state.zoneOverrides,
+    });
     const nextHistory = this.historyStore.record({
       offerHash: parsed.offerHash,
       timestampMs: snapshot.timestampMs || now.getTime(),

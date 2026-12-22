@@ -1,4 +1,11 @@
 import {
+  applyBlueZoneOverrides,
+  applyRedZoneOverrides,
+  ZoneOverrides,
+} from '../data/zoneOverridesStore';
+import {DEFAULT_RED_ZONES} from './rules/RedZoneRule';
+import {DEFAULT_BLUE_ZONES} from './rules/BlueZoneRule';
+import {
   CompiledPolygonZone,
   GeoPoint,
   QUILICURA_WORK_ZONE,
@@ -30,6 +37,7 @@ export interface EvaluationContext {
   now?: Date;
   workZone?: CompiledPolygonZone;
   redZones?: RedZoneConfig[];
+  zoneOverrides?: ZoneOverrides;
   blueZones?: BlueZoneConfig[];
   originPoint?: GeoPoint | null;
   destinationPoint?: GeoPoint | null;
@@ -168,7 +176,7 @@ function buildDisplayCopy(
   }
 }
 
-export function evaluateOffer(
+function _evaluateOfferCore(
   offer: ParsedOffer,
   settings: AppSettings,
   context: EvaluationContext = {},
@@ -333,4 +341,24 @@ export function evaluateOffer(
     displaySubline,
     autoRejectDelaySec: computeAutoRejectDelay(light, settings),
   };
+}
+
+export function evaluateOffer(
+  offer: Parameters<typeof _evaluateOfferCore>[0],
+  settings: Parameters<typeof _evaluateOfferCore>[1],
+  context?: Parameters<typeof _evaluateOfferCore>[2],
+): ReturnType<typeof _evaluateOfferCore> {
+  const ctx = context ?? {};
+  if (!ctx.zoneOverrides) {
+    return _evaluateOfferCore(offer, settings, ctx);
+  }
+  return _evaluateOfferCore(offer, settings, {
+    ...ctx,
+    redZones:
+      ctx.redZones ??
+      applyRedZoneOverrides(DEFAULT_RED_ZONES, ctx.zoneOverrides),
+    blueZones:
+      ctx.blueZones ??
+      applyBlueZoneOverrides(DEFAULT_BLUE_ZONES, ctx.zoneOverrides),
+  });
 }
