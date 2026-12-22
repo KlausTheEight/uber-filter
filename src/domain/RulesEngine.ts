@@ -297,7 +297,8 @@ export function evaluateOffer(
   );
 
   const timeMetrics = evaluateTimeMetrics(offer, settings);
-  const tariffTone: MetricTone =
+  const muteMetricTones = light === 'RED';
+  const rawTariffTone: MetricTone =
     tariffEval.rateClpPerKm === null
       ? 'NEUTRAL'
       : tariffEval.light === 'RED' || isBlueZoneBelowBase
@@ -308,6 +309,14 @@ export function evaluateOffer(
             ? 'YELLOW'
             : 'GREEN';
 
+  const tariffTone: MetricTone = muteMetricTones ? 'NEUTRAL' : rawTariffTone;
+  const hourlyTone: MetricTone = muteMetricTones
+    ? 'NEUTRAL'
+    : timeMetrics.hourlyTone;
+  const durationTone: MetricTone = muteMetricTones
+    ? 'NEUTRAL'
+    : timeMetrics.durationTone;
+
   return {
     offerHash: offer.offerHash,
     light,
@@ -316,8 +325,8 @@ export function evaluateOffer(
     totalMinutes: timeMetrics.totalMinutes,
     durationTier: timeMetrics.durationTier,
     tariffTone,
-    hourlyTone: timeMetrics.hourlyTone,
-    durationTone: timeMetrics.durationTone,
+    hourlyTone,
+    durationTone,
     primaryReason,
     allReasons,
     displayHeadline,

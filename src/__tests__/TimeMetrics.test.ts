@@ -168,4 +168,42 @@ describe('DurationParser y TimeMetricsRule (Sub-tanda 4.1a)', () => {
     expect(payload.durationSub).toBe('Rec 3 + 9m');
     expect(payload.durationTone).toBe('GREEN');
   });
+
+  it('silencia a NEUTRAL todas las cápsulas cuando el viaje es ROJO (rechazo)', () => {
+    const offer = parseOfferFromTextNodes(
+      [
+        'UberX',
+        'CLP3,200',
+        'Efectivo',
+        '3 min (0.9 km)',
+        'Lo Marcoleta, Quilicura',
+        '9 min (3.1 km)',
+        'Mall Arauco Quilicura',
+        'Aceptar',
+      ],
+      {includePickupDistance: true},
+    );
+
+    const evalRes = evaluateOffer(offer, {
+      ...DEFAULT_SETTINGS,
+      cashFilterEnabled: true,
+    });
+
+    expect(evalRes.light).toBe('RED');
+    expect(evalRes.rateClpPerKm).toBe(800);
+    expect(evalRes.rateClpPerHour).toBe(16000);
+    expect(evalRes.durationTier).toBe('S');
+    expect(evalRes.tariffTone).toBe('NEUTRAL');
+    expect(evalRes.hourlyTone).toBe('NEUTRAL');
+    expect(evalRes.durationTone).toBe('NEUTRAL');
+
+    const payload = buildOverlayPayload(offer, evalRes, {
+      autoHideMs: 8000,
+      dryRun: true,
+      targetPackage: 'com.ubercab.driver',
+    });
+    expect(payload.tariffTone).toBe('NEUTRAL');
+    expect(payload.hourlyTone).toBe('NEUTRAL');
+    expect(payload.durationTone).toBe('NEUTRAL');
+  });
 });

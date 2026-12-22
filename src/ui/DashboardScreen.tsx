@@ -72,10 +72,10 @@ const TONE_THEME: Record<
     label: '#FECACA',
   },
   NEUTRAL: {
-    bg: 'rgba(51, 65, 85, 0.45)',
-    border: '#475569',
-    value: '#E2E8F0',
-    label: '#94A3B8',
+    bg: 'rgba(30, 41, 59, 0.45)',
+    border: '#334155',
+    value: '#94A3B8',
+    label: '#64748B',
   },
 };
 

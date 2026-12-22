@@ -537,10 +537,10 @@ class OverlayBannerController(
         labelText = Color.parseColor("#FECACA"),
       )
       else -> ChipColors(
-        bg = Color.parseColor("#66334155"),
-        border = Color.parseColor("#475569"),
-        valueText = Color.parseColor("#E2E8F0"),
-        labelText = Color.parseColor("#94A3B8"),
+        bg = Color.parseColor("#401E293B"),
+        border = Color.parseColor("#334155"),
+        valueText = Color.parseColor("#94A3B8"),
+        labelText = Color.parseColor("#64748B"),
       )
     }
 
