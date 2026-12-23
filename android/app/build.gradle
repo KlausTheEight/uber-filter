@@ -93,6 +93,30 @@ android {
         versionCode 1
         versionName "1.0"
     }
+    buildFeatures {
+        buildConfig true
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        personal {
+            dimension "edition"
+            applicationId "com.uberfilter"
+            versionCode 2
+            versionName "1.2.0"
+            buildConfigField "String", "APP_EDITION", "\"personal\""
+            buildConfigField "String", "APP_BRAND_BADGE", "\"UBERFILTER\""
+        }
+        publico {
+            dimension "edition"
+            applicationId "cl.pulsoruta.app"
+            versionCode 1
+            versionName "1.0.0"
+            buildConfigField "String", "APP_EDITION", "\"publico\""
+            buildConfigField "String", "APP_BRAND_BADGE", "\"PULSO RUTA\""
+        }
+    }
+
     signingConfigs {
         release {
             if (keystorePropertiesFile.exists()) {

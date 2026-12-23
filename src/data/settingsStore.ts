@@ -97,19 +97,26 @@ export class HydratableStorage implements KeyValueStorage {
 }
 
 export class SettingsStore {
-  constructor(private readonly storage: KeyValueStorage) {}
+  private readonly defaults: AppSettings;
+
+  constructor(
+    private readonly storage: KeyValueStorage,
+    baseDefaults: AppSettings = DEFAULT_SETTINGS,
+  ) {
+    this.defaults = {...baseDefaults};
+  }
 
   getAll(): AppSettings {
     const raw = this.storage.getString(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return {...DEFAULT_SETTINGS};
+      return {...this.defaults};
     }
 
     try {
       const parsed = JSON.parse(raw) as Partial<AppSettings>;
-      return {...DEFAULT_SETTINGS, ...parsed};
+      return {...this.defaults, ...parsed};
     } catch {
-      return {...DEFAULT_SETTINGS};
+      return {...this.defaults};
     }
   }
 
@@ -124,6 +131,6 @@ export class SettingsStore {
 
   reset(): AppSettings {
     this.storage.delete(SETTINGS_STORAGE_KEY);
-    return {...DEFAULT_SETTINGS};
+    return {...this.defaults};
   }
 }

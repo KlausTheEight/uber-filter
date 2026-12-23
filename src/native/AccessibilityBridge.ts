@@ -10,7 +10,14 @@ export interface NativeScreenSnapshot {
   rejectButtonBounds?: ScreenBounds | null;
 }
 
+export interface NativeEditionConstants {
+  APP_EDITION?: string;
+  APP_BRAND_BADGE?: string;
+  APPLICATION_ID?: string;
+}
+
 interface UberAccessibilityNativeModule {
+  getConstants?(): NativeEditionConstants;
   isServiceEnabled(): Promise<boolean>;
   getLastSnapshot(): Promise<NativeScreenSnapshot | null>;
   openAccessibilitySettings(): void;
@@ -21,6 +28,8 @@ interface UberAccessibilityNativeModule {
   hideOverlay(): void;
   isNotificationListenerEnabled(): Promise<boolean>;
   openNotificationListenerSettings(): void;
+  openAppDetailsSettings?(): void;
+  openBatteryOptimizationSettings?(): void;
   showPersistentAlert(
     title: string,
     message: string,
@@ -36,6 +45,14 @@ const nativeModule = NativeModules.UberAccessibilityModule as
   | undefined;
 
 const EVENT_SCREEN_SNAPSHOT = 'onScreenSnapshot';
+
+export function getNativeEditionConstants(): NativeEditionConstants {
+  try {
+    return nativeModule?.getConstants?.() ?? {};
+  } catch {
+    return {};
+  }
+}
 
 export function isNativeBridgeAvailable(): boolean {
   return nativeModule != null;
@@ -113,6 +130,14 @@ export async function isNotificationListenerEnabled(): Promise<boolean> {
 
 export function openNotificationListenerSettings(): void {
   nativeModule?.openNotificationListenerSettings();
+}
+
+export function openAppDetailsSettings(): void {
+  nativeModule?.openAppDetailsSettings?.();
+}
+
+export function openBatteryOptimizationSettings(): void {
+  nativeModule?.openBatteryOptimizationSettings?.();
 }
 
 export async function showPersistentAlert(

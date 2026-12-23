@@ -17,6 +17,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.uberfilter.BuildConfig
 
 /**
  * HUD flotante oscuro con barra lateral de veredicto, 3 chips de métricas independientes
@@ -91,7 +92,7 @@ class OverlayBannerController(
       if (rootContainer == null) return@post
 
       applyLightAccent("INFO")
-      badgeView?.text = "UBERFILTER"
+      badgeView?.text = BuildConfig.APP_BRAND_BADGE
       cancelBtnView?.visibility = View.GONE
       headlineView?.text = message
       sublineView?.visibility = View.GONE

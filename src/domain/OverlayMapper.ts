@@ -1,3 +1,4 @@
+import {getActiveEditionConfig} from '../config/editionConfig';
 import {EvaluationResult, ParsedOffer, ScreenBounds, TrafficLight} from './types';
 
 export interface OverlayDisplayPayload {
@@ -24,6 +25,7 @@ export interface BuildOverlayOptions {
   autoHideMs?: number;
   dryRun?: boolean;
   targetPackage?: string;
+  badgePrefix?: string;
 }
 
 export interface OfferCandidateContext {
@@ -44,12 +46,12 @@ const OFFER_ANCHOR_EXACT = new Set([
 const OFFER_ANCHOR_REGEX =
   /\/\s*km\s*est\.?|radar de solicitud de viaje/i;
 
-const BADGE_LABELS: Record<TrafficLight, string> = {
-  GREEN: 'UBERFILTER · VERDE',
-  YELLOW: 'UBERFILTER · AMARILLO',
-  BLUE: 'UBERFILTER · AZUL',
-  RED: 'UBERFILTER · ROJO',
-  UNKNOWN: 'UBERFILTER · REVISAR',
+const LIGHT_BADGE_SUFFIX: Record<TrafficLight, string> = {
+  GREEN: 'VERDE',
+  YELLOW: 'AMARILLO',
+  BLUE: 'AZUL',
+  RED: 'ROJO',
+  UNKNOWN: 'REVISAR',
 };
 
 function hasUberOfferAnchor(
@@ -110,7 +112,7 @@ function _buildOverlayPayloadCore(
   return {
     offerHash: offer.offerHash,
     light: evaluation.light,
-    badge: BADGE_LABELS[evaluation.light],
+    badge: `${options.badgePrefix ?? getActiveEditionConfig().badgePrefix} · ${LIGHT_BADGE_SUFFIX[evaluation.light]}`,
     headline: evaluation.displayHeadline,
     subline: evaluation.displaySubline,
     meta: `${priceText} · ${kmText} · ${paymentText}`,

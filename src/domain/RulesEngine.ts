@@ -38,6 +38,7 @@ export interface EvaluationContext {
   workZone?: CompiledPolygonZone;
   redZones?: RedZoneConfig[];
   zoneOverrides?: ZoneOverrides;
+  useDefaultBaseZones?: boolean;
   blueZones?: BlueZoneConfig[];
   originPoint?: GeoPoint | null;
   destinationPoint?: GeoPoint | null;
@@ -171,7 +172,7 @@ function buildDisplayCopy(
       }
       return {
         displayHeadline: `${rateText} · ${light === 'GREEN' ? 'ACEPTAR' : 'REVISAR'}`,
-        displaySubline: `${zoneName} OK · ${kmText}`,
+        displaySubline: `${settings.workZoneEnabled ? zoneName : 'Tarifa'} OK · ${kmText}`,
       };
   }
 }
@@ -349,16 +350,23 @@ export function evaluateOffer(
   context?: Parameters<typeof _evaluateOfferCore>[2],
 ): ReturnType<typeof _evaluateOfferCore> {
   const ctx = context ?? {};
-  if (!ctx.zoneOverrides) {
+  const useBase = ctx.useDefaultBaseZones !== false;
+  if (!ctx.zoneOverrides && useBase) {
     return _evaluateOfferCore(offer, settings, ctx);
   }
+  const baseRed = useBase ? DEFAULT_RED_ZONES : [];
+  const baseBlue = useBase ? DEFAULT_BLUE_ZONES : [];
   return _evaluateOfferCore(offer, settings, {
     ...ctx,
     redZones:
       ctx.redZones ??
-      applyRedZoneOverrides(DEFAULT_RED_ZONES, ctx.zoneOverrides),
+      (ctx.zoneOverrides
+        ? applyRedZoneOverrides(baseRed, ctx.zoneOverrides)
+        : baseRed),
     blueZones:
       ctx.blueZones ??
-      applyBlueZoneOverrides(DEFAULT_BLUE_ZONES, ctx.zoneOverrides),
+      (ctx.zoneOverrides
+        ? applyBlueZoneOverrides(baseBlue, ctx.zoneOverrides)
+        : baseBlue),
   });
 }
