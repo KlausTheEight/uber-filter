@@ -10,6 +10,10 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import {
+  getBaseBlueZonesForEdition,
+  getBaseRedZonesForEdition,
+} from '../config/editionConfig';
 import {OfferHistoryEntry} from '../data/offerHistoryStore';
 import {
   getEffectiveBlueZonesSummary,
@@ -26,12 +30,15 @@ import {evaluateOffer, formatRuleReason} from '../domain/RulesEngine';
 import {MetricTone, TrafficLight} from '../domain/types';
 import {
   openAccessibilitySettings,
+  openAppDetailsSettings,
+  openBatteryOptimizationSettings,
   openNotificationListenerSettings,
   showNativeOverlay,
   showPersistentAlert,
 } from '../native/AccessibilityBridge';
 import {offerPipeline, PipelineState} from '../runtime/OfferPipeline';
-import {SIMULATOR_PRESETS} from './OfferSimulatorPresets';
+import {getSimulatorPresetsForEdition} from './OfferSimulatorPresets';
+import {OnboardingModal, shouldAutoShowOnboarding} from './OnboardingModal';
 import {ZoneStreetsModal, ZoneTab} from './ZoneStreetsModal';
 
 type DashboardTab = 'LIVE' | 'HISTORY' | 'SIMULATOR';
@@ -111,12 +118,16 @@ export function DashboardScreen(): React.JSX.Element {
     offerPipeline.getState(),
   );
   const [activeTab, setActiveTab] = useState<DashboardTab>('LIVE');
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(
-    SIMULATOR_PRESETS[0].id,
-  );
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(() => {
+    const initialPresets = getSimulatorPresetsForEdition(
+      offerPipeline.getState().edition.edition,
+    );
+    return initialPresets[0].id;
+  });
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(false);
   const [streetsModalOpen, setStreetsModalOpen] = useState<boolean>(false);
   const [streetsModalTab, setStreetsModalTab] = useState<ZoneTab>('RED');
+  const [onboardingManualOpen, setOnboardingManualOpen] = useState<boolean>(false);
 
   useEffect(() => {
     offerPipeline.start();
@@ -142,24 +153,49 @@ export function DashboardScreen(): React.JSX.Element {
     liveSnapshot,
     history,
     zoneOverrides,
+    edition,
+    storageHydrated,
   } = pipelineState;
 
+  const onboardingVisible =
+    onboardingManualOpen ||
+    shouldAutoShowOnboarding({
+      showOnboarding: edition.showOnboarding,
+      storageHydrated,
+      onboardingCompleted: settings.onboardingCompleted,
+    });
+
+  const baseRedZones = useMemo(
+    () => getBaseRedZonesForEdition(edition),
+    [edition],
+  );
+  const baseBlueZones = useMemo(
+    () => getBaseBlueZonesForEdition(edition),
+    [edition],
+  );
   const redZonesSummary = useMemo(
-    () => getEffectiveRedZonesSummary(zoneOverrides),
-    [zoneOverrides],
+    () => getEffectiveRedZonesSummary(zoneOverrides, baseRedZones),
+    [zoneOverrides, baseRedZones],
   );
   const blueZonesSummary = useMemo(
-    () => getEffectiveBlueZonesSummary(zoneOverrides),
-    [zoneOverrides],
+    () => getEffectiveBlueZonesSummary(zoneOverrides, baseBlueZones),
+    [zoneOverrides, baseBlueZones],
   );
   const primaryBlueZoneName = useMemo(
-    () => DEFAULT_BLUE_ZONES.find(z => z.enabled)?.name ?? 'Zona Azul',
-    [],
+    () =>
+      edition.useQuilicuraBaseZones
+        ? DEFAULT_BLUE_ZONES.find(z => z.enabled)?.name ?? 'Zona Azul'
+        : 'Recargo',
+    [edition.useQuilicuraBaseZones],
   );
 
+  const simulatorPresets = useMemo(
+    () => getSimulatorPresetsForEdition(edition.edition),
+    [edition.edition],
+  );
   const selectedPreset =
-    SIMULATOR_PRESETS.find(item => item.id === selectedPresetId) ??
-    SIMULATOR_PRESETS[0];
+    simulatorPresets.find(item => item.id === selectedPresetId) ??
+    simulatorPresets[0];
 
   const activeTextNodes =
     activeTab === 'SIMULATOR'
@@ -174,9 +210,19 @@ export function DashboardScreen(): React.JSX.Element {
           ? liveSnapshot?.rejectButtonBounds ?? undefined
           : undefined,
     });
-    const evaluated = evaluateOffer(parsed, settings, {zoneOverrides});
+    const evaluated = evaluateOffer(parsed, settings, {
+      zoneOverrides,
+      useDefaultBaseZones: edition.useQuilicuraBaseZones,
+    });
     return {offer: parsed, evaluation: evaluated};
-  }, [activeTextNodes, settings, activeTab, liveSnapshot, zoneOverrides]);
+  }, [
+    activeTextNodes,
+    settings,
+    activeTab,
+    liveSnapshot,
+    zoneOverrides,
+    edition.useQuilicuraBaseZones,
+  ]);
 
   const theme = LIGHT_THEME[evaluation.light];
   const tariffChip = TONE_THEME[evaluation.tariffTone ?? 'NEUTRAL'];
@@ -323,6 +369,7 @@ export function DashboardScreen(): React.JSX.Element {
           autoHideMs: 8000,
           dryRun: true,
           targetPackage: 'com.uberfilter.test',
+          badgePrefix: edition.badgePrefix,
         },
       ),
     );
@@ -380,7 +427,10 @@ export function DashboardScreen(): React.JSX.Element {
     if (!rawAddress) {
       return null;
     }
-    const status = inspectAddressZoneStatus(rawAddress, zoneOverrides);
+    const status = inspectAddressZoneStatus(rawAddress, zoneOverrides, {
+      baseRedZones,
+      baseBlueZones,
+    });
     const street = status.cleanedStreet;
 
     return (
@@ -443,6 +493,17 @@ export function DashboardScreen(): React.JSX.Element {
                   onPress={() => confirmAddBlueStreet(street)}>
                   <Text style={styles.quickActionBlueText}>+ Azul</Text>
                 </TouchableOpacity>
+                {!edition.useQuilicuraBaseZones &&
+                  status.cleanedSector &&
+                  status.cleanedSector.toLowerCase() !== street.toLowerCase() && (
+                    <TouchableOpacity
+                      style={styles.quickActionRed}
+                      onPress={() => confirmAddRedStreet(status.cleanedSector!)}>
+                      <Text style={styles.quickActionRedText}>
+                        + {status.cleanedSector} (Roja)
+                      </Text>
+                    </TouchableOpacity>
+                  )}
               </>
             ) : null}
           </View>
@@ -527,7 +588,7 @@ export function DashboardScreen(): React.JSX.Element {
         showsVerticalScrollIndicator={false}>
         <View style={styles.headerRow}>
           <View style={styles.headerTitleWrap}>
-            <Text style={styles.appTitle}>UberFilter · Quilicura</Text>
+            <Text style={styles.appTitle}>{edition.headerTitle}</Text>
             <Text style={styles.appSubtitle} numberOfLines={1}>
               {headerSubtitle}
             </Text>
@@ -543,6 +604,20 @@ export function DashboardScreen(): React.JSX.Element {
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* Aviso rápido de permisos pendientes en edición pública */}
+        {edition.showOnboarding && !serviceConnected && (
+          <TouchableOpacity
+            style={styles.setupBanner}
+            onPress={() => setOnboardingManualOpen(true)}>
+            <Text style={styles.setupBannerTitle}>
+              Falta activar Accesibilidad
+            </Text>
+            <Text style={styles.setupBannerHint}>
+              Toca aquí para ver la guía paso a paso (incluye "Ajustes restringidos") →
+            </Text>
+          </TouchableOpacity>
+        )}
 
         {/* Navegación principal */}
         <View style={styles.modeSwitchRow}>
@@ -775,7 +850,7 @@ export function DashboardScreen(): React.JSX.Element {
 
                 <Text style={styles.sectionTitle}>Simular tarjeta Uber</Text>
                 <View style={styles.presetsGrid}>
-                  {SIMULATOR_PRESETS.map(preset => {
+                  {simulatorPresets.map(preset => {
                     const active = preset.id === selectedPreset.id;
                     return (
                       <TouchableOpacity
@@ -1198,12 +1273,14 @@ export function DashboardScreen(): React.JSX.Element {
                 <View style={styles.rowTextWrap}>
                   <Text style={styles.rowLabel}>Bloquear Zonas Rojas</Text>
                   <Text style={styles.rowHint}>
-                    {redZonesSummary.zoneCount} sectores ·{' '}
-                    {redZonesSummary.activeStreetCount} calles activas
-                    {formatOverrideDelta(
-                      redZonesSummary.addedCount,
-                      redZonesSummary.excludedCount,
-                    )}
+                    {edition.useQuilicuraBaseZones
+                      ? `${redZonesSummary.zoneCount} sectores · ${redZonesSummary.activeStreetCount} calles activas${formatOverrideDelta(
+                          redZonesSummary.addedCount,
+                          redZonesSummary.excludedCount,
+                        )}`
+                      : redZonesSummary.activeStreetCount > 0
+                        ? `${redZonesSummary.activeStreetCount} calles o sectores bloqueados`
+                        : 'Sin calles ni sectores bloqueados aún'}
                   </Text>
                 </View>
                 <Switch
@@ -1222,12 +1299,14 @@ export function DashboardScreen(): React.JSX.Element {
                     Zona Azul ({primaryBlueZoneName})
                   </Text>
                   <Text style={styles.rowHint}>
-                    {blueZonesSummary.activeStreetCount} calles activas
-                    {formatOverrideDelta(
-                      blueZonesSummary.addedCount,
-                      blueZonesSummary.excludedCount,
-                    )}{' '}
-                    · exige +{settings.blueZoneSurchargePercent}%
+                    {edition.useQuilicuraBaseZones
+                      ? `${blueZonesSummary.activeStreetCount} calles activas${formatOverrideDelta(
+                          blueZonesSummary.addedCount,
+                          blueZonesSummary.excludedCount,
+                        )} · exige +${settings.blueZoneSurchargePercent}%`
+                      : blueZonesSummary.activeStreetCount > 0
+                        ? `${blueZonesSummary.activeStreetCount} zonas · exige +${settings.blueZoneSurchargePercent}%`
+                        : `Sin zonas cargadas · exige +${settings.blueZoneSurchargePercent}%`}
                   </Text>
                 </View>
                 <Switch
@@ -1289,6 +1368,21 @@ export function DashboardScreen(): React.JSX.Element {
 
               <View style={styles.divider} />
 
+              <TouchableOpacity
+                style={styles.manageStreetsBtn}
+                onPress={() => openStreetsModal('RED')}>
+                <Text style={styles.manageStreetsBtnText}>
+                  {edition.useQuilicuraBaseZones
+                    ? 'Gestionar calles (Roja / Azul)'
+                    : '+ Agregar / gestionar zonas (Roja y Azul)'}
+                  {totalOverridesCount > 0
+                    ? ` · ${totalOverridesCount}`
+                    : ''}
+                </Text>
+              </TouchableOpacity>
+
+              <View style={styles.divider} />
+
               <View style={styles.row}>
                 <View style={styles.rowTextWrap}>
                   <Text style={styles.rowLabel}>Tarifa mínima ($/km)</Text>
@@ -1330,28 +1424,32 @@ export function DashboardScreen(): React.JSX.Element {
                 </View>
               </View>
 
-              <View style={styles.divider} />
+              {edition.showWorkZoneSettings && (
+                <>
+                  <View style={styles.divider} />
 
-              <View style={styles.row}>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowLabel}>
-                    Solo exigir destino en Quilicura
-                  </Text>
-                  <Text style={styles.rowHint}>
-                    {settings.workZoneMode === 'DESTINATION_ONLY'
-                      ? 'Acepta recoger fuera si termina en Quilicura'
-                      : 'Exige origen y destino dentro de Quilicura'}
-                  </Text>
-                </View>
-                <Switch
-                  value={settings.workZoneMode === 'DESTINATION_ONLY'}
-                  onValueChange={val =>
-                    offerPipeline.updateSettings({
-                      workZoneMode: val ? 'DESTINATION_ONLY' : 'BOTH_INSIDE',
-                    })
-                  }
-                />
-              </View>
+                  <View style={styles.row}>
+                    <View style={styles.rowTextWrap}>
+                      <Text style={styles.rowLabel}>
+                        Solo exigir destino en Quilicura
+                      </Text>
+                      <Text style={styles.rowHint}>
+                        {settings.workZoneMode === 'DESTINATION_ONLY'
+                          ? 'Acepta recoger fuera si termina en Quilicura'
+                          : 'Exige origen y destino dentro de Quilicura'}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={settings.workZoneMode === 'DESTINATION_ONLY'}
+                      onValueChange={val =>
+                        offerPipeline.updateSettings({
+                          workZoneMode: val ? 'DESTINATION_ONLY' : 'BOTH_INSIDE',
+                        })
+                      }
+                    />
+                  </View>
+                </>
+              )}
 
               <View style={styles.divider} />
 
@@ -1373,20 +1471,23 @@ export function DashboardScreen(): React.JSX.Element {
                 />
               </View>
 
-              <View style={styles.divider} />
 
-              <TouchableOpacity
-                style={styles.manageStreetsBtn}
-                onPress={() => openStreetsModal('RED')}>
-                <Text style={styles.manageStreetsBtnText}>
-                  Gestionar calles (Roja / Azul)
-                  {totalOverridesCount > 0
-                    ? ` · ${totalOverridesCount} cambios`
-                    : ''}
-                </Text>
-              </TouchableOpacity>
 
               <View style={styles.divider} />
+
+              {edition.showOnboarding && (
+                <>
+                  <TouchableOpacity
+                    style={styles.guideBtn}
+                    onPress={() => setOnboardingManualOpen(true)}>
+                    <Text style={styles.guideBtnText}>
+                      Guía de permisos y configuración inicial
+                    </Text>
+                  </TouchableOpacity>
+
+                  <View style={styles.divider} />
+                </>
+              )}
 
               <TouchableOpacity
                 style={styles.resetBtn}
@@ -1397,42 +1498,44 @@ export function DashboardScreen(): React.JSX.Element {
               </TouchableOpacity>
             </View>
 
-            {/* Inspector técnico plegable */}
-            <TouchableOpacity
-              style={styles.debugBox}
-              activeOpacity={0.8}
-              onPress={() => setInspectorOpen(prev => !prev)}>
-              <View style={styles.debugHeader}>
-                <Text style={styles.debugTitle}>
-                  Inspector técnico (OfferParser)
-                </Text>
-                <Text style={styles.debugChevron}>
-                  {inspectorOpen ? 'Ocultar ▲' : 'Ver ▼'}
-                </Text>
-              </View>
-              {inspectorOpen && (
-                <View style={styles.debugBody}>
-                  <Text style={styles.debugLine}>
-                    Origen: {offer.originText ?? 'No detectado'}
+            {/* Inspector técnico plegable (solo edición personal) */}
+            {edition.showTechnicalInspector && (
+              <TouchableOpacity
+                style={styles.debugBox}
+                activeOpacity={0.8}
+                onPress={() => setInspectorOpen(prev => !prev)}>
+                <View style={styles.debugHeader}>
+                  <Text style={styles.debugTitle}>
+                    Inspector técnico (OfferParser)
                   </Text>
-                  <Text style={styles.debugLine}>
-                    Destino: {offer.destinationText ?? 'No detectado'}
+                  <Text style={styles.debugChevron}>
+                    {inspectorOpen ? 'Ocultar ▲' : 'Ver ▼'}
                   </Text>
-                  <Text style={styles.debugLine}>
-                    Tiempos: Recogida {offer.pickupMinutes ?? '-'}m · Viaje{' '}
-                    {offer.tripMinutes ?? '-'}m · Total{' '}
-                    {offer.totalMinutes ?? '-'}m
-                  </Text>
-                  <Text style={styles.debugLine}>
-                    Botón X:{' '}
-                    {offer.rejectButtonBounds
-                      ? `Detectado (${offer.rejectButtonBounds.left},${offer.rejectButtonBounds.top})`
-                      : 'No detectado'}
-                  </Text>
-                  <Text style={styles.debugLine}>Hash: {offer.offerHash}</Text>
                 </View>
-              )}
-            </TouchableOpacity>
+                {inspectorOpen && (
+                  <View style={styles.debugBody}>
+                    <Text style={styles.debugLine}>
+                      Origen: {offer.originText ?? 'No detectado'}
+                    </Text>
+                    <Text style={styles.debugLine}>
+                      Destino: {offer.destinationText ?? 'No detectado'}
+                    </Text>
+                    <Text style={styles.debugLine}>
+                      Tiempos: Recogida {offer.pickupMinutes ?? '-'}m · Viaje{' '}
+                      {offer.tripMinutes ?? '-'}m · Total{' '}
+                      {offer.totalMinutes ?? '-'}m
+                    </Text>
+                    <Text style={styles.debugLine}>
+                      Botón X:{' '}
+                      {offer.rejectButtonBounds
+                        ? `Detectado (${offer.rejectButtonBounds.left},${offer.rejectButtonBounds.top})`
+                        : 'No detectado'}
+                    </Text>
+                    <Text style={styles.debugLine}>Hash: {offer.offerHash}</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+            )}
           </>
         )}
       </ScrollView>
@@ -1440,7 +1543,11 @@ export function DashboardScreen(): React.JSX.Element {
       <ZoneStreetsModal
         visible={streetsModalOpen}
         initialTab={streetsModalTab}
+        edition={edition}
         zoneOverrides={zoneOverrides}
+        onImportJson={(rawText, mode) =>
+          offerPipeline.importZoneOverrides(rawText, mode)
+        }
         onClose={() => setStreetsModalOpen(false)}
         onAddRed={street => offerPipeline.addRedZoneStreet(street)}
         onExcludeRed={street => offerPipeline.excludeRedZoneStreet(street)}
@@ -1455,6 +1562,26 @@ export function DashboardScreen(): React.JSX.Element {
           offerPipeline.removeCustomBlueZoneStreet(street)
         }
         onResetAll={() => offerPipeline.resetZoneOverrides()}
+      />
+
+      <OnboardingModal
+        visible={onboardingVisible}
+        appName={edition.appName}
+        settings={settings}
+        serviceConnected={serviceConnected}
+        notificationListenerEnabled={notificationListenerEnabled}
+        onUpdateSettings={partial => offerPipeline.updateSettings(partial)}
+        onOpenAppDetails={openAppDetailsSettings}
+        onOpenAccessibility={openAccessibilitySettings}
+        onOpenNotifications={openNotificationListenerSettings}
+        onOpenBatterySettings={openBatteryOptimizationSettings}
+        onRefreshPermissions={() => {
+          void offerPipeline.syncNativeState();
+        }}
+        onComplete={() => {
+          setOnboardingManualOpen(false);
+          offerPipeline.completeOnboarding();
+        }}
       />
     </View>
   );
@@ -1766,6 +1893,38 @@ const styles = StyleSheet.create({
   },
   managePillBtnText: {
     color: '#7DD3FC',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  setupBanner: {
+    backgroundColor: 'rgba(185, 28, 28, 0.22)',
+    borderWidth: 1,
+    borderColor: '#EF4444',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  setupBannerTitle: {
+    color: '#FCA5A5',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  setupBannerHint: {
+    color: '#FECACA',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  guideBtn: {
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#64748B',
+    alignItems: 'center',
+  },
+  guideBtnText: {
+    color: '#E2E8F0',
     fontSize: 12,
     fontWeight: '700',
   },

@@ -1,4 +1,11 @@
 import {
+  EditionConfig,
+  getActiveEditionConfig,
+  getBaseBlueZonesForEdition,
+  getBaseRedZonesForEdition,
+  getDefaultSettingsForEdition,
+} from '../config/editionConfig';
+import {
   HISTORY_STORAGE_KEY,
   OfferHistoryEntry,
   OfferHistoryStore,
@@ -11,7 +18,9 @@ import {
 } from '../data/settingsStore';
 import {
   ZONE_OVERRIDES_STORAGE_KEY,
+  ZoneImportMode,
   ZoneOverrides,
+  ZoneOverridesImportResult,
   ZoneOverridesStore,
 } from '../data/zoneOverridesStore';
 import {buildOverlayPayload, isOfferCandidate} from '../domain/OverlayMapper';
@@ -37,11 +46,14 @@ export interface PipelineState {
   liveSnapshot: NativeScreenSnapshot | null;
   history: OfferHistoryEntry[];
   zoneOverrides: ZoneOverrides;
+  edition: EditionConfig;
+  storageHydrated: boolean;
 }
 
 type StateListener = (state: PipelineState) => void;
 
 class OfferPipelineController {
+  private readonly edition: EditionConfig;
   private readonly storage: HydratableStorage | InMemoryStorage;
   private readonly store: SettingsStore;
   private readonly historyStore: OfferHistoryStore;
@@ -53,13 +65,21 @@ class OfferPipelineController {
   private overlayVisible = false;
 
   constructor() {
+    this.edition = getActiveEditionConfig();
     const nativeDriver = createNativeStorageDriver();
     this.storage = nativeDriver
       ? new HydratableStorage(nativeDriver)
       : new InMemoryStorage();
-    this.store = new SettingsStore(this.storage);
+    this.store = new SettingsStore(
+      this.storage,
+      getDefaultSettingsForEdition(this.edition),
+    );
     this.historyStore = new OfferHistoryStore(this.storage);
-    this.zoneOverridesStore = new ZoneOverridesStore(this.storage);
+    this.zoneOverridesStore = new ZoneOverridesStore(
+      this.storage,
+      getBaseRedZonesForEdition(this.edition),
+      getBaseBlueZonesForEdition(this.edition),
+    );
     this.state = {
       settings: this.store.getAll(),
       serviceConnected: false,
@@ -67,6 +87,8 @@ class OfferPipelineController {
       liveSnapshot: null,
       history: this.historyStore.getAll(),
       zoneOverrides: this.zoneOverridesStore.load(),
+      edition: this.edition,
+      storageHydrated: !(this.storage instanceof HydratableStorage),
     };
   }
 
@@ -88,9 +110,12 @@ class OfferPipelineController {
             settings: this.store.getAll(),
             history: this.historyStore.getAll(),
             zoneOverrides: this.zoneOverridesStore.load(),
+            storageHydrated: true,
           });
         })
-        .catch(() => {});
+        .catch(() => {
+          this.setState({storageHydrated: true});
+        });
     }
 
     subscribeToScreenSnapshots(snapshot => {
@@ -150,9 +175,18 @@ class OfferPipelineController {
     }
   }
 
+  completeOnboarding(): void {
+    const next = this.store.update({onboardingCompleted: true});
+    this.setState({settings: next});
+  }
+
   resetSettings(): void {
+    const wasOnboarded = this.state.settings.onboardingCompleted === true;
     const defaults = this.store.reset();
-    this.setState({settings: defaults});
+    const next = wasOnboarded
+      ? this.store.update({onboardingCompleted: true})
+      : defaults;
+    this.setState({settings: next});
     this.hideOverlayIfVisible();
   }
 
@@ -202,6 +236,17 @@ class OfferPipelineController {
     const next = this.zoneOverridesStore.removeCustomBlueStreet(street);
     this.setState({zoneOverrides: next});
     return next;
+  }
+
+  importZoneOverrides(
+    rawText: string,
+    mode: ZoneImportMode = 'MERGE',
+  ): ZoneOverridesImportResult {
+    const result = this.zoneOverridesStore.importFromJson(rawText, mode);
+    if (result.ok && result.overrides) {
+      this.setState({zoneOverrides: result.overrides});
+    }
+    return result;
   }
 
   resetZoneOverrides(): ZoneOverrides {
@@ -256,6 +301,7 @@ class OfferPipelineController {
     const evaluated = evaluateOffer(parsed, currentSettings, {
       now,
       zoneOverrides: this.state.zoneOverrides,
+      useDefaultBaseZones: this.edition.useQuilicuraBaseZones,
     });
     const nextHistory = this.historyStore.record({
       offerHash: parsed.offerHash,

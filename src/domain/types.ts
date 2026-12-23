@@ -4,6 +4,7 @@ export interface AppSettings {
   // General
   serviceEnabled: boolean;
   overlayEnabled: boolean;
+  onboardingCompleted?: boolean;
 
   // CU-01: Zona de Trabajo
   workZoneEnabled: boolean;

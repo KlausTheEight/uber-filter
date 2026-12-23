@@ -2,6 +2,7 @@ package com.uberfilter.accessibility
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -11,6 +12,7 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.uberfilter.BuildConfig
 
 class UberAccessibilityModule(
   private val reactContext: ReactApplicationContext,
@@ -27,6 +29,12 @@ class UberAccessibilityModule(
   }
 
   override fun getName(): String = MODULE_NAME
+
+  override fun getConstants(): MutableMap<String, Any> = mutableMapOf(
+    "APP_EDITION" to BuildConfig.APP_EDITION,
+    "APP_BRAND_BADGE" to BuildConfig.APP_BRAND_BADGE,
+    "APPLICATION_ID" to BuildConfig.APPLICATION_ID,
+  )
 
   override fun initialize() {
     super.initialize()
@@ -85,7 +93,7 @@ class UberAccessibilityModule(
     val payload = OverlayPayload(
       offerHash = payloadMap.getString("offerHash") ?: "",
       light = payloadMap.getString("light") ?: "UNKNOWN",
-      badge = payloadMap.getString("badge") ?: "UBERFILTER",
+      badge = payloadMap.getString("badge") ?: BuildConfig.APP_BRAND_BADGE,
       headline = payloadMap.getString("headline") ?: "",
       subline = payloadMap.getString("subline") ?: "",
       meta = payloadMap.getString("meta") ?: "",
@@ -139,6 +147,27 @@ class UberAccessibilityModule(
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     reactContext.startActivity(intent)
+  }
+
+  @ReactMethod
+  fun openAppDetailsSettings() {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+      data = Uri.fromParts("package", reactContext.packageName, null)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    reactContext.startActivity(intent)
+  }
+
+  @ReactMethod
+  fun openBatteryOptimizationSettings() {
+    try {
+      val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      reactContext.startActivity(intent)
+    } catch (_: Exception) {
+      openAppDetailsSettings()
+    }
   }
 
   @ReactMethod

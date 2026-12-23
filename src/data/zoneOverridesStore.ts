@@ -26,6 +26,16 @@ export interface EffectiveZoneSummary {
   activeStreetCount: number;
 }
 
+export type ZoneImportMode = 'MERGE' | 'REPLACE';
+
+export interface ZoneOverridesImportResult {
+  ok: boolean;
+  overrides?: ZoneOverrides;
+  error?: string;
+  addedRedCount: number;
+  addedBlueCount: number;
+}
+
 export const EMPTY_ZONE_OVERRIDES: ZoneOverrides = {
   redAdded: [],
   redExcluded: [],
@@ -88,7 +98,7 @@ export function sanitizeZoneOverrides(raw: unknown): ZoneOverrides {
   const redExcluded = dedupeStreetList(obj.redExcluded).filter(
     s => !redAddedNorms.has(normalizeAddress(s)),
   );
-  // Prioridad Roja > Azul: una calle en redAdded no se duplica en blueAdded
+  // Prioridad Roja > Azul: una entrada en redAdded no se duplica en blueAdded
   const blueAdded = dedupeStreetList(obj.blueAdded).filter(
     s => !redAddedNorms.has(normalizeAddress(s)),
   );
@@ -137,12 +147,13 @@ export function applyRedZoneOverrides(
     .filter(Boolean);
 
   if (normalizedCustom.length > 0) {
+    // commune='' + keywords & streets: funciona con calles y comunas/sectores en todo Chile
     resolved.push({
       id: 'custom_red_overrides',
       name: 'Personalizada (Roja)',
-      commune: 'quilicura',
+      commune: '',
       enabled: true,
-      keywords: [],
+      keywords: normalizedCustom,
       streets: normalizedCustom,
       polygon: [],
     });
@@ -186,9 +197,9 @@ export function applyBlueZoneOverrides(
     resolved.push({
       id: 'custom_blue_overrides',
       name: 'Personalizada (Azul)',
-      commune: 'quilicura',
+      commune: '',
       enabled: true,
-      keywords: [],
+      keywords: normalizedCustom,
       streets: normalizedCustom,
       polygon: [],
     });
@@ -247,6 +258,93 @@ export function formatZoneOverridesExport(overrides: ZoneOverrides): string {
   return JSON.stringify(overrides, null, 2);
 }
 
+/**
+ * Extrae y valida un bloque JSON de zonas incluso si viene pegado desde WhatsApp
+ * con texto alrededor o bloques de código markdown.
+ */
+export function parseZoneOverridesImport(
+  rawText: string,
+): ZoneOverridesImportResult {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: 'Pega un JSON de zonas antes de importar.',
+      addedRedCount: 0,
+      addedBlueCount: 0,
+    };
+  }
+
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start === -1 || end <= start) {
+    return {
+      ok: false,
+      error: 'No se encontró un bloque JSON válido ({ ... }).',
+      addedRedCount: 0,
+      addedBlueCount: 0,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed.slice(start, end + 1));
+  } catch {
+    return {
+      ok: false,
+      error: 'El texto no tiene formato JSON válido.',
+      addedRedCount: 0,
+      addedBlueCount: 0,
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      ok: false,
+      error: 'El JSON debe ser un objeto con listas de zonas.',
+      addedRedCount: 0,
+      addedBlueCount: 0,
+    };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const hasKnownArray = [
+    'redAdded',
+    'redExcluded',
+    'blueAdded',
+    'blueExcluded',
+  ].some(key => Array.isArray(obj[key]));
+
+  if (!hasKnownArray) {
+    return {
+      ok: false,
+      error: 'El JSON no contiene listas reconocidas (redAdded / blueAdded).',
+      addedRedCount: 0,
+      addedBlueCount: 0,
+    };
+  }
+
+  const sanitized = sanitizeZoneOverrides(obj);
+  return {
+    ok: true,
+    overrides: sanitized,
+    addedRedCount: sanitized.redAdded.length,
+    addedBlueCount: sanitized.blueAdded.length,
+  };
+}
+
+export function mergeZoneOverrides(
+  current: ZoneOverrides,
+  incoming: ZoneOverrides,
+): ZoneOverrides {
+  return sanitizeZoneOverrides({
+    redAdded: [...current.redAdded, ...incoming.redAdded],
+    redExcluded: [...current.redExcluded, ...incoming.redExcluded],
+    blueAdded: [...current.blueAdded, ...incoming.blueAdded],
+    blueExcluded: [...current.blueExcluded, ...incoming.blueExcluded],
+  });
+}
+
 export class ZoneOverridesStore {
   private readonly storage: KeyValueStorage;
   private readonly baseRedZones: RedZoneConfig[];
@@ -278,6 +376,28 @@ export class ZoneOverridesStore {
     const clean = sanitizeZoneOverrides(overrides);
     this.storage.set(ZONE_OVERRIDES_STORAGE_KEY, JSON.stringify(clean));
     return clean;
+  }
+
+  importFromJson(
+    rawText: string,
+    mode: ZoneImportMode = 'MERGE',
+  ): ZoneOverridesImportResult {
+    const parsed = parseZoneOverridesImport(rawText);
+    if (!parsed.ok || !parsed.overrides) {
+      return parsed;
+    }
+
+    const next =
+      mode === 'REPLACE'
+        ? this.save(parsed.overrides)
+        : this.save(mergeZoneOverrides(this.load(), parsed.overrides));
+
+    return {
+      ok: true,
+      overrides: next,
+      addedRedCount: parsed.addedRedCount,
+      addedBlueCount: parsed.addedBlueCount,
+    };
   }
 
   addRedStreet(rawStreet: string): ZoneOverrides {

@@ -2,4 +2,5 @@
     <string name="app_name">UberFilter</string>
     <string name="accessibility_service_label">UberFilter · Lector de Ofertas</string>
     <string name="accessibility_service_description">Lee tarjetas de viaje en pantalla para calcular tarifa por km, validar zona de trabajo y horario de efectivo.</string>
+    <string name="notification_service_label">UberFilter · Alertas de Chat</string>
 </resources>
